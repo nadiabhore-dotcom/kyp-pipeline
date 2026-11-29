@@ -9,7 +9,7 @@
 // Logs carry codes and counts only, never names or amounts per person.
 import { districts, fundFlows, vouchers, voucherDetail } from './sources.mjs';
 import { setConcurrency, stats, fy } from './portal.mjs';
-import { keepVoucherDetail, EXCLUDED_LINE_FIELDS } from './fields.mjs';
+import { keepVoucherDetail, SEALED_LINE_FIELDS } from './fields.mjs';
 import { FORMAT, readJsonGz, writeJsonGz, writeJson } from './store.mjs';
 
 const args = process.argv.slice(2);
@@ -31,7 +31,7 @@ const balances = (r) => ['tied', 'untied'].every((p) =>
 
 const startedAt = new Date().toISOString();
 const manifest = {
-  format: FORMAT, state: STATE, startedAt, years: YEARS.map(fy), excludedFields: EXCLUDED_LINE_FIELDS,
+  format: FORMAT, state: STATE, startedAt, years: YEARS.map(fy), sealedFields: SEALED_LINE_FIELDS,
   fundFlows: {}, panchayats: { written: 0, failed: [] }, totals: {}, files: {},
 };
 
