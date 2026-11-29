@@ -1,0 +1,65 @@
+// Works route: plans -> works -> each work's payments -> voucher IDs. All of it
+// is CAPTCHA-free; the per-panchayat voucher list is not (since late 2026).
+import { getJson, fy } from './portal.mjs';
+
+const STARTED = /^(WORK COMPLETED|WORK ONGOING|WORK SUSPENDED|ACQUISITION|WORK ABANDONED|UNDER APPROVAL)$/i;
+
+/** Gram Panchayat plans per plan year, grouped by the panchayat's LGD code (gp_cd). */
+export async function gpPlans(state, planYears, districtCodes) {
+  const want = new Set(districtCodes.map(String));
+  const byGp = new Map();
+  for (const y of planYears) {
+    const parents = ((await getJson(`/getPlanZpData.do?stateCd=${state}&planYr=${y}&level=3`)) ?? []).filter((r) => want.has(String(r.zp_cd)));
+    const lists = await Promise.all(parents.map((r) =>
+      getJson(`/getPlanVpData.do?planYr=${y}&stateCd=${state}&zpCd=${r.zp_cd}&bpCd=${r.parent_cd || 0}&typCd=${r.local_body_typ_cd}&level=3`)));
+    for (const p of lists.flat()) {
+      if (!p?.plan_cd || !p.gp_cd) continue;
+      const gp = String(p.gp_cd);
+      if (!byGp.has(gp)) byGp.set(gp, []);
+      byGp.get(gp).push({ planCode: String(p.plan_cd), planYear: fy(y), raw: p });
+    }
+  }
+  return byGp;
+}
+
+/** Activity codes listed in a plan. Entries end in "(<code>)". */
+export async function activityCodes(planCode) {
+  const list = (await getJson(`/getActivityList.do?planCd=${planCode}&activityStts=0`)) ?? [];
+  return list.map((e) => (String(e).match(/\((\d+)\)\s*$/) ?? [])[1]).filter(Boolean);
+}
+
+/**
+ * One work, raw: its page, approval and progress where they exist, and its
+ * payment rows. Payment rows carry v_id and finyear, the keys for voucher details.
+ */
+export async function work(state, code, planYear, unitCode) {
+  const section = await getJson(`/activitySectionData.do?activityCd=${code}`).catch(() => null);
+  if (!section) return null;
+  const status = String(section.activityStts ?? '').trim();
+  const started = STARTED.test(status);
+  const approval = started ? await getJson(`/admApprovalSectionData.do?activityCd=${code}`).catch(() => null) : null;
+  const progress = /^WORK COMPLETED$/i.test(status) ? await getJson(`/physicalProgressSectionData.do?activityCd=${code}`).catch(() => null) : null;
+  let expenditure = null;
+  if (started) {
+    const base = `/expenditureDetails.do?activityCd=${code}&planYr=${planYear.slice(0, 4)}&stateCd=${state}&plnUntCd=${unitCode}`;
+    const probe = (await getJson(`${base}&outputType=0`)) ?? [];
+    // The typed query lists every payment line; it is slow, so only asked when the probe finds payments
+    const typed = probe.length && section.outputTypCd != null ? (await getJson(`${base}&outputType=${section.outputTypCd}`, 'planWiseActivitiesDetails.do', 120000)) ?? [] : [];
+    expenditure = { probe, typed };
+  }
+  return { section, approval, progress, expenditure };
+}
+
+/** Distinct vouchers named in a work's payment rows. */
+export function vouchersOf(w) {
+  const rows = [...(w?.expenditure?.typed ?? []), ...(w?.expenditure?.probe ?? [])];
+  const out = new Map();
+  for (const r of rows) {
+    if (!r.v_id) continue;
+    // Some rows lack finyear; the voucher number carries it ("XVFC/2024-25/P/344")
+    const fromNo = String(r.voucherno ?? '').match(/(\d{4})-(\d{2})/);
+    const finyear = r.finyear ? String(r.finyear) : fromNo ? `${fromNo[1]}-${Number(fromNo[1]) + 1}` : null;
+    if (finyear) out.set(`${finyear}|${r.v_id}`, { finyear, vId: String(r.v_id) });
+  }
+  return [...out.values()];
+}
