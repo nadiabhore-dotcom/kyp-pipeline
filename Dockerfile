@@ -8,7 +8,7 @@ COPY src ./src
 COPY tools ./tools
 COPY keys ./keys
 
-# Run as the image's unprivileged "node" user (uid 1000), never root
-USER node
+# Never root. Compose runs it as 10001, a number no host account has.
+USER 10001:10001
 ENTRYPOINT ["node"]
 CMD ["src/cycle.mjs"]

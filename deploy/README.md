@@ -50,10 +50,23 @@ ssh <server> 'git clone --quiet https://github.com/nadiabhore-dotcom/kyp-pipelin
 Only if it printed `VERIFIED`: move to that release, then set up data and settings.
 
 ```bash
-ssh <server> 'cd /opt/kyp-pipeline && git -c advice.detachedHead=false checkout --quiet refs/tags/release-YYYY-MM-DD && mkdir -p data && chown 1000:1000 data'
+ssh <server> 'cd /opt/kyp-pipeline && git -c advice.detachedHead=false checkout --quiet refs/tags/release-YYYY-MM-DD && mkdir -p data && chown 10001:10001 data && chmod 700 data'
 scp ~/Desktop/kyp-pipeline/.env <server>:/opt/kyp-pipeline/.env
 ssh <server> 'chmod 600 /opt/kyp-pipeline/.env && cd /opt/kyp-pipeline && docker compose -f deploy/docker-compose.yml build'
 ```
+
+### Until a signing key exists: pin an exact commit
+
+A commit hash is a fingerprint of the code itself, so pinning one is as safe
+as a signed release, provided the hash comes from you (your own computer, or
+the commit list on GitHub), never from anywhere else. The server never updates
+itself; code changes only when you run this with a new hash.
+
+```bash
+ssh <server> 'test ! -e /opt/kyp-pipeline && git clone --quiet https://github.com/nadiabhore-dotcom/kyp-pipeline.git /opt/kyp-pipeline && cd /opt/kyp-pipeline && git -c advice.detachedHead=false checkout --quiet <full-hash> && test "$(git rev-parse HEAD)" = "<full-hash>" && mkdir -p data && chown 10001:10001 data && chmod 700 data && echo PINNED-OK'
+```
+
+Then copy the settings and build as above.
 
 ## 4. Dry run: fetch one district, upload nothing
 

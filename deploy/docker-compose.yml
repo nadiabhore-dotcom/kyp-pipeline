@@ -10,7 +10,9 @@ services:
     build: ..
     image: kyp-pipeline:local
     env_file: ../.env
-    user: "1000:1000"
+    # A user number no account on the host has (1000 is often a real login
+    # such as "ubuntu"), so the data folder belongs to nobody who can log in
+    user: "10001:10001"
     volumes:
       - ../data:/data
     read_only: true
