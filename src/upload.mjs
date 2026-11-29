@@ -1,6 +1,9 @@
 // Upload a run's output to R2, inside the free tier.
 //
-//   node --env-file=.env src/upload.mjs --state 10 --out out [--dry-run] [--max-uploads 20000]
+//   node --env-file=.env src/upload.mjs --state 10 --out out [--prefix staging/] [--dry-run] [--max-uploads 20000]
+//
+// --prefix puts everything under that folder of the bucket (staging/ for
+// trial runs), so a trial never touches the live files.
 //
 // 1. Ask Cloudflare's analytics how much R2 has been used (costs nothing).
 // 2. Read the state's manifest from R2 (one read) to see what is stored.
@@ -20,6 +23,9 @@ const OUT = opt('out', 'out');
 const DRY = args.includes('--dry-run');
 const MAX_UPLOADS = Number(opt('max-uploads', 20000));
 if (!/^\d{1,2}$/.test(STATE ?? '')) { console.error('--state <code> is required'); process.exit(2); }
+const PREFIX = opt('prefix', '');
+if (PREFIX && !/^[a-z0-9-]+\/$/.test(PREFIX)) { console.error('--prefix must look like staging/ (lowercase, ending in /)'); process.exit(2); }
+const key = (path) => `${PREFIX}${STATE}/${path}`;
 const { CF_USAGE_TOKEN, CF_ACCOUNT_ID } = process.env;
 if (!CF_USAGE_TOKEN || !CF_ACCOUNT_ID) { console.error('CF_USAGE_TOKEN and CF_ACCOUNT_ID are required: uploads never run without the cost check'); process.exit(2); }
 
@@ -27,7 +33,7 @@ const local = JSON.parse(await readFile(join(OUT, STATE, 'manifest.json'), 'utf8
 const r2 = r2FromEnv();
 
 const used = await usage(CF_USAGE_TOKEN, CF_ACCOUNT_ID);
-const remoteBytes = await r2.get(`${STATE}/manifest.json`);
+const remoteBytes = await r2.get(key('manifest.json'));
 const remote = remoteBytes ? JSON.parse(remoteBytes.toString('utf8')) : null;
 
 const changed = Object.entries(local.files).filter(([path, f]) => remote?.files?.[path]?.contentHash !== f.contentHash);
@@ -39,7 +45,7 @@ const planned = {
 };
 const gb = (b) => (b / 1e9).toFixed(4);
 console.log(`R2 used in the last 31 days: ${gb(used.storageBytes)} GB stored, ${used.classA} Class A, ${used.classB} Class B (bill so far $${monthlyCost(used).total.toFixed(2)})`);
-console.log(`state ${STATE}: ${changed.length} files to upload, ${unchanged} unchanged${remote ? '' : ' (nothing stored yet)'}`);
+console.log(`${PREFIX || '(live) '}state ${STATE}: ${changed.length} files to upload, ${unchanged} unchanged${remote ? '' : ' (nothing stored yet)'}`);
 const cost = assertWithinBudget(used, planned);
 console.log(`after upload, at most: ${gb(used.storageBytes + planned.storageBytes)} GB, ${used.classA + planned.classA} Class A of ${BUDGET.classAMax}; month's bill at most $${cost.total.toFixed(2)} of the $${BUDGET.usdPerMonth} budget`);
 if (changed.length > MAX_UPLOADS) throw new Error(`stopped: ${changed.length} files to upload is over --max-uploads ${MAX_UPLOADS}`);
@@ -49,7 +55,7 @@ let next = 0, done = 0;
 await Promise.all(Array.from({ length: 8 }, async () => {
   while (next < changed.length) {
     const [path] = changed[next++];
-    await r2.put(`${STATE}/${path}`, await readFile(join(OUT, STATE, path)), 'application/gzip');
+    await r2.put(key(path), await readFile(join(OUT, STATE, path)), 'application/gzip');
     if (++done % 500 === 0) console.log(`  ${done}/${changed.length} uploaded`);
   }
 }));
@@ -58,6 +64,14 @@ await Promise.all(Array.from({ length: 8 }, async () => {
 const uploadedAt = new Date().toISOString();
 const files = { ...(remote?.files ?? {}) };
 for (const [path, f] of changed) files[path] = { ...f, uploadedAt };
-const merged = { ...local, files, lastCheckedAt: local.finishedAt, lastUploadAt: uploadedAt, lastUpload: { uploaded: changed.length, unchanged } };
-await r2.put(`${STATE}/manifest.json`, Buffer.from(JSON.stringify(merged)), 'application/json');
+// Runs cover different districts, so each district keeps its own last check
+const districts = { ...(remote?.districts ?? {}) };
+for (const d of local.districts ?? []) {
+  districts[d] = { lastCheckedAt: local.finishedAt, planYears: local.planYears, totals: local.totals, failed: local.failed?.length ?? 0 };
+}
+const merged = {
+  format: local.format, state: STATE, sealedFields: local.sealedFields,
+  files, districts, lastUploadAt: uploadedAt, lastUpload: { uploaded: changed.length, unchanged },
+};
+await r2.put(key('manifest.json'), Buffer.from(JSON.stringify(merged)), 'application/json');
 console.log(`uploaded ${changed.length} files and the manifest; R2 requests this run: ${r2.counts.put} writes, ${r2.counts.get} reads`);

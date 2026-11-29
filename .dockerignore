@@ -1,0 +1,10 @@
+# Secrets and data never go into the image
+.env
+.env.*
+data/
+out/
+*.log
+.git/
+.github/
+.githooks/
+test/

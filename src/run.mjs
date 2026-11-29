@@ -56,8 +56,15 @@ for (const y of YEARS) {
       districtCode, districtName: scope.find((d) => d.code === districtCode)?.name ?? null,
     });
   }
-  const file = await writeJsonGz(OUT, `${STATE}/fund-flows/${fy(y)}.json.gz`, { format: FORMAT, state: STATE, financialYear: fy(y), retrievedAt: new Date().toISOString(), ...ff });
-  manifest.files[`fund-flows/${fy(y)}.json.gz`] = file;
+  // Statewide rows in one file, panchayat rows in one file per district, so
+  // runs over different districts never overwrite each other's rows
+  const at = new Date().toISOString();
+  const upperRel = `fund-flows/${fy(y)}/upper.json.gz`;
+  manifest.files[upperRel] = await writeJsonGz(OUT, `${STATE}/${upperRel}`, { format: FORMAT, state: STATE, financialYear: fy(y), retrievedAt: at, zp: ff.zp, bp: ff.bp });
+  for (const [districtCode, rows] of Object.entries(ff.gpByDistrict)) {
+    const rel = `fund-flows/${fy(y)}/districts/${districtCode}.json.gz`;
+    manifest.files[rel] = await writeJsonGz(OUT, `${STATE}/${rel}`, { format: FORMAT, state: STATE, financialYear: fy(y), districtCode, retrievedAt: at, gp: rows });
+  }
   manifest.fundFlows[fy(y)] = { zp: ff.zp.length, bp: ff.bp.length, gp: gpRows.length, unbalanced: [...ff.zp, ...ff.bp, ...gpRows].filter((r) => !balances(r)).length };
   console.log(`  fund flows ${fy(y)}: ${ff.zp.length} ZP, ${ff.bp.length} PS, ${gpRows.length} GP rows`);
 }
