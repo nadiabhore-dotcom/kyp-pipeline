@@ -57,7 +57,10 @@ for (const f of files) {
 const identities = ALL
   ? git('log', '--format=%ae%n%ce').split('\n').filter(Boolean)
   : [git('config', 'user.email').trim()];
-for (const e of new Set(identities)) if (!NOREPLY.test(e)) problems.push(`commit identity uses a real email address (use the GitHub noreply address)`);
+// GitHub signs its own commits (pull request test merges, merges made on
+// github.com) as noreply@github.com: GitHub's system address, nobody's own
+const GITHUB_SYSTEM = 'noreply@github.com';
+for (const e of new Set(identities)) if (!NOREPLY.test(e) && e.toLowerCase() !== GITHUB_SYSTEM) problems.push(`commit identity uses a real email address (use the GitHub noreply address)`);
 
 if (problems.length) {
   console.error(`leak-check: refused, ${problems.length} problem${problems.length === 1 ? '' : 's'}`);
