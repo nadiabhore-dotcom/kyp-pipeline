@@ -70,14 +70,24 @@ Then copy the settings and build as above.
 
 ## 4. Dry run: fetch one district, upload nothing
 
+Long steps run detached, as a temporary systemd service, so a dropped SSH
+connection cannot stop them (a quiet connection can be cut after a few
+minutes). The service removes itself when it ends.
+
 ```bash
-ssh <server> 'cd /opt/kyp-pipeline && docker compose -f deploy/docker-compose.yml run --rm pipeline src/cycle.mjs --state 10 --districts 188 --years 2024-2024 --plan-years 2024-2024 --fetch-only --out /data/out'
+ssh <server> 'systemd-run --unit=kyp-dryrun --collect --working-directory=/opt/kyp-pipeline /usr/bin/docker compose -f deploy/docker-compose.yml run --rm pipeline src/cycle.mjs --state 10 --districts 188 --years 2024-2024 --plan-years 2024-2024 --fetch-only --out /data/out'
+```
+
+Follow it, or read its result afterwards:
+
+```bash
+ssh <server> 'journalctl -u kyp-dryrun --no-pager | tail -20'
 ```
 
 ## 5. Staging run: upload to the bucket's staging/ folder only
 
 ```bash
-ssh <server> 'cd /opt/kyp-pipeline && docker compose -f deploy/docker-compose.yml run --rm pipeline src/cycle.mjs --state 10 --districts 188 --years 2024-2024 --plan-years 2024-2024 --prefix staging/ --out /data/out'
+ssh <server> 'systemd-run --unit=kyp-staging --collect --working-directory=/opt/kyp-pipeline /usr/bin/docker compose -f deploy/docker-compose.yml run --rm pipeline src/cycle.mjs --state 10 --districts 188 --years 2024-2024 --plan-years 2024-2024 --prefix staging/ --out /data/out'
 ```
 
 ## 6. Later releases
