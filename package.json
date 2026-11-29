@@ -1,0 +1,11 @@
+{
+  "name": "kyp-pipeline",
+  "private": true,
+  "type": "module",
+  "description": "Fetches public panchayat finance records from eGramSwaraj into files. Holds code only, never data.",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "fetch": "node src/run.mjs",
+    "leak-check": "node tools/leak-check.mjs --all"
+  }
+}

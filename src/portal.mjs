@@ -1,0 +1,50 @@
+// HTTP client for egramswaraj.gov.in's JSON endpoints: retries, a cap on
+// requests in flight, and no identifying headers beyond a generic browser one.
+const HOST = 'https://egramswaraj.gov.in';
+const CONTROL_CHARS = /[\u0000-\u001f]+/g;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+let inFlight = 0;
+const waiting = [];
+let limit = 16;
+export const setConcurrency = (n) => { limit = n; };
+export const stats = { requests: 0, retries: 0 };
+
+async function slot(fn) {
+  while (inFlight >= limit) await new Promise((r) => waiting.push(r));
+  inFlight++;
+  try { return await fn(); } finally {
+    inFlight--;
+    waiting.shift()?.();
+  }
+}
+
+/** GET a JSON endpoint. An empty body is only trusted after a second empty answer. */
+export function getJson(path, referer, timeoutMs = 90000) {
+  return slot(async () => {
+    let last, empties = 0;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        stats.requests++;
+        const res = await fetch(HOST + path, {
+          headers: { Accept: 'application/json, text/plain, */*', 'User-Agent': 'Mozilla/5.0', Referer: `${HOST}/${referer}` },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+        const body = (await res.text()).trim();
+        if (!body) { if (++empties >= 2) return null; attempt--; await sleep(500); continue; }
+        if (body[0] !== '[' && body[0] !== '{') throw new Error('non-JSON response');
+        // Some records carry raw newlines inside strings, which JSON.parse rejects
+        return JSON.parse(body.replace(CONTROL_CHARS, ' '));
+      } catch (err) {
+        last = err;
+        stats.retries++;
+        await sleep(1500 * (attempt + 1));
+      }
+    }
+    throw new Error(`${last.message} [${path.split('?')[0]}]`);
+  });
+}
+
+/** Financial year label from its starting year: 2024 becomes "2024-2025" */
+export const fy = (y) => `${y}-${y + 1}`;
