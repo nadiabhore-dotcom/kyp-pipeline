@@ -10,12 +10,12 @@
 // Re-runs reuse voucher details already fetched; a failed panchayat keeps its
 // previous file. Logs carry codes and counts only.
 import { districts, fundFlows, voucherDetail } from './sources.mjs';
-import { gpPlans, activityCodes, work, vouchersOf } from './works.mjs';
+import { gpPlans, upperPlans, activityCodes, work, vouchersOf } from './works.mjs';
 import { setConcurrency, stats, fy } from './portal.mjs';
 import { keepVoucherDetail, SEALED_LINE_FIELDS } from './fields.mjs';
 import { readJsonGz, writeJsonGz, writeJson } from './store.mjs';
 
-const FORMAT = 2;
+const FORMAT = 3; // 3: one file per body (panchayat, samiti, zila parishad) under body
 const args = process.argv.slice(2);
 const opt = (name, fallback) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : fallback; };
 const STATE = opt('state');
@@ -36,8 +36,7 @@ const balances = (r) => ['tied', 'untied'].every((p) =>
 
 const manifest = {
   format: FORMAT, state: STATE, startedAt: new Date().toISOString(), years: YEARS.map(fy), planYears: PLAN_YEARS.map(fy),
-  sealedFields: SEALED_LINE_FIELDS, fundFlows: {}, panchayats: { written: 0, failed: [] },
-  totals: { works: 0, worksWithPayments: 0, vouchers: 0, withDetails: 0, detailsReused: 0, lines: 0 }, files: {},
+  sealedFields: SEALED_LINE_FIELDS, fundFlows: {}, totals: {}, failed: [], files: {},
 };
 
 // 1. Districts and fund flows (a few requests per year)
@@ -63,23 +62,44 @@ for (const y of YEARS) {
   console.log(`  fund flows ${fy(y)}: ${ff.zp.length} ZP, ${ff.bp.length} PS, ${gpRows.length} GP rows`);
 }
 
-// 2. Plans per panchayat
-const plansByGp = await gpPlans(STATE, PLAN_YEARS, scope.map((d) => d.code));
-for (const [gp, plans] of plansByGp) if (!panchayatIndex.has(gp)) {
-  const raw = plans[0].raw;
-  panchayatIndex.set(gp, { lgdCode: gp, name: raw.gp_nam ?? null, blockCode: String(raw.parent_cd ?? ''), blockName: raw.parent_name ?? null, districtCode: String(raw.zp_cd ?? ''), districtName: raw.zp_name ?? null });
+// 2. Plans: Gram Panchayats, Panchayat Samitis and Zila Parishads in scope
+const TIERS = (opt('tiers', 'gp,ps,zp')).split(',');
+const districtCodes = scope.map((d) => d.code);
+const bodies = []; // { tier, unit, body, plans, rel }
+if (TIERS.includes('gp')) {
+  const plansByGp = await gpPlans(STATE, PLAN_YEARS, districtCodes);
+  for (const [gp, plans] of plansByGp) if (!panchayatIndex.has(gp)) {
+    const raw = plans[0].raw;
+    panchayatIndex.set(gp, { lgdCode: gp, name: raw.gp_nam ?? null, blockCode: String(raw.parent_cd ?? ''), blockName: raw.parent_name ?? null, districtCode: String(raw.zp_cd ?? ''), districtName: raw.zp_name ?? null });
+  }
+  const gps = [...panchayatIndex.values()].slice(0, MAX_GPS);
+  for (const gp of gps) bodies.push({ tier: 'GRAM_PANCHAYAT', unit: gp.lgdCode, body: { tier: 'GRAM_PANCHAYAT', code: gp.lgdCode, ...gp }, plans: plansByGp.get(gp.lgdCode) ?? [], rel: `panchayats/${gp.lgdCode}.json.gz` });
 }
-const gps = [...panchayatIndex.values()].slice(0, MAX_GPS);
-console.log(`panchayats: ${gps.length} (${plansByGp.size} with plans in plan years ${PLAN_YEARS.map(fy).join(', ')})`);
+const UPPER = [
+  { key: 'ps', tier: 'PANCHAYAT_SAMITI', level: 2, dir: 'samitis' },
+  { key: 'zp', tier: 'ZILA_PARISHAD', level: 1, dir: 'zila-parishads' },
+];
+for (const { key, tier, level, dir } of UPPER) {
+  if (!TIERS.includes(key)) continue;
+  for (const [code, b] of await upperPlans(STATE, PLAN_YEARS, districtCodes, level)) {
+    bodies.push({ tier, unit: code, body: b.body, plans: b.plans, rel: `${dir}/${code}.json.gz` });
+  }
+}
+const count = (t) => bodies.filter((b) => b.tier === t).length;
+console.log(`bodies: ${count('GRAM_PANCHAYAT')} panchayats, ${count('PANCHAYAT_SAMITI')} samitis, ${count('ZILA_PARISHAD')} zila parishads (plan years ${PLAN_YEARS.map(fy).join(', ')})`);
 
-// 3. Each panchayat: works, payments, voucher details
-async function fetchPanchayat(gp) {
-  const rel = `${STATE}/panchayats/${gp.lgdCode}.json.gz`;
-  const prev = await readJsonGz(OUT, rel);
+// 3. Each body: works, payments, voucher details
+const totals = (tier) => (manifest.totals[tier] ??= { bodies: 0, works: 0, worksWithPayments: 0, vouchers: 0, withDetails: 0, detailsReused: 0, lines: 0 });
+manifest.totals = {};
+manifest.failed = [];
+
+async function fetchBody({ tier, unit, body, plans, rel }) {
+  const prev = await readJsonGz(OUT, `${STATE}/${rel}`);
   const prevVouchers = prev?.format === FORMAT ? prev.vouchers : {};
+  const t = totals(tier);
 
   const codes = new Map(); // activity code -> earliest plan listing it
-  for (const plan of plansByGp.get(gp.lgdCode) ?? []) {
+  for (const plan of plans) {
     for (const code of await activityCodes(plan.planCode)) {
       const cur = codes.get(code);
       if (!cur || plan.planYear < cur.planYear) codes.set(code, plan);
@@ -88,7 +108,7 @@ async function fetchPanchayat(gp) {
   const works = {};
   const vouchers = {};
   await Promise.all([...codes].map(async ([code, plan]) => {
-    const w = await work(STATE, code, plan.planYear, gp.lgdCode);
+    const w = await work(STATE, code, plan.planYear, unit);
     if (!w) return;
     works[code] = { plan: { planCode: plan.planCode, planYear: plan.planYear }, retrievedAt: new Date().toISOString(), ...w };
     for (const v of vouchersOf(w)) {
@@ -99,15 +119,15 @@ async function fetchPanchayat(gp) {
   }));
   await Promise.all(Object.entries(vouchers).map(async ([key, v]) => {
     const old = prevVouchers?.[key];
-    if (old?.details) { v.details = old.details; v.detailsRetrievedAt = old.detailsRetrievedAt; manifest.totals.detailsReused++; return; }
+    if (old?.details) { v.details = old.details; v.detailsRetrievedAt = old.detailsRetrievedAt; t.detailsReused++; return; }
     if (SKIP_DETAILS) return;
-    v.details = keepVoucherDetail(await voucherDetail(STATE, gp.lgdCode, v.finyear, v.vId));
+    v.details = keepVoucherDetail(await voucherDetail(STATE, unit, v.finyear, v.vId));
     v.detailsRetrievedAt = new Date().toISOString();
   }));
 
-  const file = await writeJsonGz(OUT, rel, { format: FORMAT, state: STATE, retrievedAt: new Date().toISOString(), panchayat: gp, works, vouchers });
-  manifest.files[`panchayats/${gp.lgdCode}.json.gz`] = file;
-  const t = manifest.totals;
+  const file = await writeJsonGz(OUT, `${STATE}/${rel}`, { format: FORMAT, state: STATE, retrievedAt: new Date().toISOString(), body, works, vouchers });
+  manifest.files[rel] = file;
+  t.bodies++;
   t.works += Object.keys(works).length;
   t.worksWithPayments += Object.values(works).filter((w) => w.expenditure?.probe?.length).length;
   for (const v of Object.values(vouchers)) {
@@ -117,12 +137,11 @@ async function fetchPanchayat(gp) {
 }
 
 let done = 0;
-for (let i = 0; i < gps.length; i += 25) {
-  await Promise.all(gps.slice(i, i + 25).map(async (gp) => {
-    try { await fetchPanchayat(gp); manifest.panchayats.written++; } catch (err) {
-      manifest.panchayats.failed.push({ lgdCode: gp.lgdCode, error: String(err.message).slice(0, 200) });
-    }
-    if (++done % 10 === 0 || done === gps.length) console.log(`  ${done}/${gps.length} panchayats, ${stats.requests} requests`);
+for (let i = 0; i < bodies.length; i += 25) {
+  await Promise.all(bodies.slice(i, i + 25).map(async (b) => {
+    // A failed body keeps its previous file; the run reports it
+    try { await fetchBody(b); } catch (err) { manifest.failed.push({ tier: b.tier, code: b.unit, error: String(err.message).slice(0, 200) }); }
+    if (++done % 10 === 0 || done === bodies.length) console.log(`  ${done}/${bodies.length} bodies, ${stats.requests} requests`);
   }));
 }
 
@@ -130,7 +149,6 @@ manifest.finishedAt = new Date().toISOString();
 manifest.requests = stats.requests;
 manifest.retries = stats.retries;
 await writeJson(OUT, `${STATE}/manifest.json`, manifest);
-const t = manifest.totals;
-console.log(`done: ${manifest.panchayats.written} written, ${manifest.panchayats.failed.length} failed, ${stats.requests} requests, ${stats.retries} retries`);
-console.log(`  ${t.works} works (${t.worksWithPayments} with payments), ${t.vouchers} vouchers, ${t.withDetails} with details (${t.detailsReused} reused), ${t.lines} payment lines`);
-if (manifest.panchayats.failed.length) process.exitCode = 1;
+console.log(`done: ${manifest.failed.length} failed, ${stats.requests} requests, ${stats.retries} retries`);
+for (const [tier, t] of Object.entries(manifest.totals)) console.log(`  ${tier}: ${t.bodies} bodies, ${t.works} works (${t.worksWithPayments} with payments), ${t.vouchers} vouchers, ${t.withDetails} with details (${t.detailsReused} reused), ${t.lines} lines`);
+if (manifest.failed.length) process.exitCode = 1;

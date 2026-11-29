@@ -63,3 +63,32 @@ export function vouchersOf(w) {
   }
   return [...out.values()];
 }
+
+/**
+ * Panchayat Samiti (level 2) or Zila Parishad (level 1) plans per plan year,
+ * grouped by the body's own code: a Samiti's is its block code (parent_cd), a
+ * Zila Parishad's is its district code (zp_cd). Those same codes are the
+ * plan unit for its works' payments and the local body code for voucher details.
+ */
+export async function upperPlans(state, planYears, districtCodes, level) {
+  const want = new Set(districtCodes.map(String));
+  const bodies = new Map();
+  for (const y of planYears) {
+    const parents = ((await getJson(`/getPlanZpData.do?stateCd=${state}&planYr=${y}&level=${level}`)) ?? []).filter((r) => want.has(String(r.zp_cd)));
+    const lists = await Promise.all(parents.map((r) =>
+      getJson(`/getPlanDetails.do?stateCd=${state}&planYr=${y}&level=${level}&zpCd=${r.zp_cd}&bpCd=${level === 2 ? (r.parent_cd || 0) : 0}&typCd=${r.local_body_typ_cd}`)));
+    for (const p of lists.flat()) {
+      if (!p?.plan_cd) continue;
+      const code = String(level === 2 ? p.parent_cd : p.zp_cd);
+      if (!code || code === 'null' || code === 'undefined' || (level === 2 && code === '0')) continue;
+      if (!bodies.has(code)) bodies.set(code, {
+        body: level === 2
+          ? { tier: 'PANCHAYAT_SAMITI', code, name: p.parent_name ?? null, districtCode: String(p.zp_cd), districtName: p.zp_name ?? null }
+          : { tier: 'ZILA_PARISHAD', code, name: p.zp_name ?? null, districtCode: code, districtName: p.zp_name ?? null },
+        plans: [],
+      });
+      bodies.get(code).plans.push({ planCode: String(p.plan_cd), planYear: fy(y), raw: p });
+    }
+  }
+  return bodies;
+}
