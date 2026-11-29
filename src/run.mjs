@@ -58,7 +58,7 @@ for (const y of YEARS) {
     });
   }
   const file = await writeJsonGz(OUT, `${STATE}/fund-flows/${fy(y)}.json.gz`, { format: FORMAT, state: STATE, financialYear: fy(y), retrievedAt: new Date().toISOString(), ...ff });
-  manifest.files[`fund-flows/${fy(y)}.json.gz`] = file.sha256;
+  manifest.files[`fund-flows/${fy(y)}.json.gz`] = file;
   manifest.fundFlows[fy(y)] = { zp: ff.zp.length, bp: ff.bp.length, gp: gpRows.length, unbalanced: [...ff.zp, ...ff.bp, ...gpRows].filter((r) => !balances(r)).length };
   console.log(`  fund flows ${fy(y)}: ${ff.zp.length} ZP, ${ff.bp.length} PS, ${gpRows.length} GP rows`);
 }
@@ -106,7 +106,7 @@ async function fetchPanchayat(gp) {
   }));
 
   const file = await writeJsonGz(OUT, rel, { format: FORMAT, state: STATE, retrievedAt: new Date().toISOString(), panchayat: gp, works, vouchers });
-  manifest.files[`panchayats/${gp.lgdCode}.json.gz`] = file.sha256;
+  manifest.files[`panchayats/${gp.lgdCode}.json.gz`] = file;
   const t = manifest.totals;
   t.works += Object.keys(works).length;
   t.worksWithPayments += Object.values(works).filter((w) => w.expenditure?.probe?.length).length;
