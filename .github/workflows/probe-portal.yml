@@ -1,0 +1,19 @@
+name: probe-portal
+# Does eGramSwaraj answer GitHub's machines? Read-only, no secrets, no uploads.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Each endpoint once
+        run: node tools/probe-portal.mjs
+      - name: Two panchayats end to end (kept on the runner, never uploaded)
+        run: node src/run.mjs --state 10 --districts 188 --years 2024-2024 --plan-years 2024-2024 --tiers gp --max-panchayats 2 --out "$RUNNER_TEMP/out"
