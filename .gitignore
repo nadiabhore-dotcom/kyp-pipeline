@@ -1,0 +1,33 @@
+# This repository is public. It holds code only: no data, ever.
+# Anything fetched or produced goes to the private R2 bucket, not here.
+
+node_modules/
+.env
+.env.*
+!.env.example
+
+# Data and outputs of any kind
+out/
+data/
+*.ndjson
+*.csv
+*.tsv
+*.xlsx
+*.xls
+*.parquet
+*.gz
+*.zip
+*.sqlite
+*.db
+*.log
+
+# JSON is data unless it is a known config file
+*.json
+!package.json
+!package-lock.json
+!tsconfig.json
+!.github/**/*.json
+
+__pycache__/
+*.pyc
+.DS_Store
