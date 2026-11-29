@@ -11,7 +11,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { r2FromEnv } from './r2.mjs';
-import { CAPS, usage, assertWithinCaps } from './usage.mjs';
+import { BUDGET, usage, assertWithinBudget, monthlyCost } from './usage.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : fallback; };
@@ -38,11 +38,10 @@ const planned = {
   storageBytes: changed.reduce((s, [, f]) => s + f.bytes, 0) + 64 * 1024, // upper bound: as if nothing were replaced
 };
 const gb = (b) => (b / 1e9).toFixed(4);
-console.log(`R2 used in the last 31 days: ${gb(used.storageBytes)} GB stored, ${used.classA} Class A, ${used.classB} Class B`);
+console.log(`R2 used in the last 31 days: ${gb(used.storageBytes)} GB stored, ${used.classA} Class A, ${used.classB} Class B (bill so far $${monthlyCost(used).total.toFixed(2)})`);
 console.log(`state ${STATE}: ${changed.length} files to upload, ${unchanged} unchanged${remote ? '' : ' (nothing stored yet)'}`);
-console.log(`after upload, at most: ${gb(used.storageBytes + planned.storageBytes)} GB of ${CAPS.storageBytes / 1e9}, ${used.classA + planned.classA} Class A of ${CAPS.classA}, ${used.classB + 1} Class B of ${CAPS.classB}`);
-
-assertWithinCaps(used, planned);
+const cost = assertWithinBudget(used, planned);
+console.log(`after upload, at most: ${gb(used.storageBytes + planned.storageBytes)} GB, ${used.classA + planned.classA} Class A of ${BUDGET.classAMax}; month's bill at most $${cost.total.toFixed(2)} of the $${BUDGET.usdPerMonth} budget`);
 if (changed.length > MAX_UPLOADS) throw new Error(`stopped: ${changed.length} files to upload is over --max-uploads ${MAX_UPLOADS}`);
 if (DRY) { console.log('dry run: nothing uploaded'); process.exit(0); }
 

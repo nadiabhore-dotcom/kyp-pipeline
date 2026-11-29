@@ -1,8 +1,33 @@
 // Cost guard. R2 has no spending cap, so before anything is uploaded this asks
 // Cloudflare's analytics API (which costs no R2 operations) how much has been
-// used, and refuses to go on near the free tier. Limits sit well below it:
-// free is 10 GB stored, 1M Class A and 10M Class B operations a month.
-export const CAPS = { storageBytes: 8e9, classA: 700_000, classB: 7_000_000 };
+// used, projects the month's bill with R2's own rules, and refuses work that
+// would pass the budget.
+//
+// Prices (R2 pricing page, checked 2026-11-29), Standard storage:
+//   storage $0.015 per GB-month over 10 GB, Class A $4.50 per million over
+//   1M, Class B $0.36 per million over 10M. Usage is rounded UP to the next
+//   unit: 1.1 GB bills as 2 GB, and one request past a free million bills a
+//   whole million.
+// The owner's limit is Rs 500 a month. The default budget of $3 leaves room for
+// 18% GST and the rupee falling as far as Rs 140 to the dollar.
+// Class A gets its own ceiling inside the free million, because the first
+// billed million alone ($4.50) would nearly use up the whole limit.
+export const PRICES = { storagePerGB: 0.015, classAPerM: 4.5, classBPerM: 0.36, freeGB: 10, freeA: 1e6, freeB: 10e6 };
+export const BUDGET = {
+  usdPerMonth: Number(process.env.R2_BUDGET_USD ?? 3),
+  classAMax: 900_000,
+};
+
+/** The month's bill in dollars for a given usage, with R2's rounding. */
+export function monthlyCost({ storageBytes = 0, classA = 0, classB = 0 }) {
+  const gb = Math.ceil(storageBytes / 1e9);
+  const storage = Math.max(0, gb - PRICES.freeGB) * PRICES.storagePerGB;
+  const a = Math.ceil(Math.max(0, classA - PRICES.freeA) / 1e6) * PRICES.classAPerM;
+  const b = Math.ceil(Math.max(0, classB - PRICES.freeB) / 1e6) * PRICES.classBPerM;
+  // Floating point turns 200 x 0.015 into 3.0000000000000004; bills are exact to the cent
+  const exact = (x) => Math.round(x * 1e4) / 1e4;
+  return { storage: exact(storage), classA: exact(a), classB: exact(b), total: exact(storage + a + b) };
+}
 
 // From the R2 pricing page. Anything not listed is treated as Class A, the dearer class.
 const CLASS_B = new Set(['HeadBucket', 'HeadObject', 'GetObject', 'UsageSummary', 'GetBucketEncryption', 'GetBucketLocation', 'GetBucketCors', 'GetBucketLifecycleConfiguration']);
@@ -64,11 +89,15 @@ export async function usage(token, account) {
   return { since: start.toISOString(), storageBytes, objects, classA, classB, freeOps: free };
 }
 
-/** Throws unless the planned work keeps every measure under its cap. */
-export function assertWithinCaps(used, planned = {}) {
-  const over = [];
-  if (used.storageBytes + (planned.storageBytes ?? 0) > CAPS.storageBytes) over.push('storage');
-  if (used.classA + (planned.classA ?? 0) > CAPS.classA) over.push('Class A operations');
-  if (used.classB + (planned.classB ?? 0) > CAPS.classB) over.push('Class B operations');
-  if (over.length) throw new Error(`stopped to stay inside the R2 free tier: ${over.join(', ')} would pass the cap`);
+/** Throws unless the planned work keeps the month inside the budget; returns the projected bill. */
+export function assertWithinBudget(used, planned = {}) {
+  const after = {
+    storageBytes: used.storageBytes + (planned.storageBytes ?? 0),
+    classA: used.classA + (planned.classA ?? 0),
+    classB: used.classB + (planned.classB ?? 0),
+  };
+  if (after.classA > BUDGET.classAMax) throw new Error(`stopped: ${after.classA} Class A operations this month would pass the ceiling of ${BUDGET.classAMax}`);
+  const cost = monthlyCost(after);
+  if (cost.total > BUDGET.usdPerMonth) throw new Error(`stopped: this month's R2 bill would reach $${cost.total.toFixed(2)}, over the $${BUDGET.usdPerMonth} budget`);
+  return cost;
 }
