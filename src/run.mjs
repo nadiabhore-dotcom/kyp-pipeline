@@ -72,7 +72,11 @@ manifest.districts = scope.map((d) => d.code);
 console.log(`state ${STATE}: ${scope.length} districts, fund-flow years ${YEARS.map(fy).join(', ')}`);
 
 const panchayatIndex = new Map(); // LGD code -> where it sits
-for (const y of YEARS) {
+// The money years are always fetched too (a few requests each), so the
+// "has money moved" check works even when --years leaves them out
+const FLOW_YEARS = [...new Set([...YEARS, currentFy - 1, currentFy])].sort((a, b) => a - b);
+manifest.fundFlowYears = FLOW_YEARS.map(fy);
+for (const y of FLOW_YEARS) {
   const ff = await fundFlows(STATE, y, scope.map((d) => d.code));
   const gpRows = Object.values(ff.gpByDistrict).flat();
   for (const r of ff.zp) noteMoney('ZILA_PARISHAD', r.lBCode, fy(y), r);
@@ -125,7 +129,8 @@ console.log(`bodies: ${count('GRAM_PANCHAYAT')} panchayats, ${count('PANCHAYAT_S
 
 // 3. Each body: works, payments, voucher details
 const totals = (tier) => (manifest.totals[tier] ??= {
-  bodies: 0, moneyMoved: 0, works: 0, worksFetched: 0, worksReused: 0, listsFetched: 0, listsReused: 0,
+  bodies: 0, moneyMoved: 0, works: 0, worksFetched: 0, worksReused: 0, worksFailed: 0,
+  listsFetched: 0, listsReused: 0, listsFailed: 0, detailsFailed: 0,
   worksWithPayments: 0, vouchers: 0, withDetails: 0, detailsReused: 0, lines: 0,
 });
 manifest.totals = {};
@@ -135,20 +140,32 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
   const stored = await readJsonGz(OUT, `${STATE}/${rel}`);
   const prev = stored?.format === FORMAT ? stored : null;
   const prevVouchers = prev?.vouchers ?? {};
-  const t = totals(tier);
+  // Counted here and added to the run's totals only once the file is saved
+  const c = { moneyMoved: 0, listsFetched: 0, listsReused: 0, listsFailed: 0, worksFetched: 0, worksReused: 0, worksFailed: 0, detailsReused: 0, detailsFailed: 0 };
   const moneyNow = money.get(`${tier}:${unit}`) ?? null;
   const moneyMoved = FULL || !sameMoney(moneyNow, prev?.money);
-  if (moneyMoved) t.moneyMoved++;
+  if (moneyMoved) c.moneyMoved++;
   const recent = (planYear) => planYear >= MONEY_YEARS[0];
 
-  // Plan lists: this plan year and last every run, older ones when due
+  // Plan lists: this plan year and last every run, older ones when due. A
+  // list that fails keeps its earlier copy; with none, that plan is skipped.
   const planLists = {};
   const codes = new Map(); // activity code -> earliest plan listing it
   for (const plan of plans) {
     const old = prev?.planLists?.[plan.planCode];
-    const reuse = !FULL && old && !recent(plan.planYear) && !due(old.retrievedAt, plan.planCode);
-    planLists[plan.planCode] = reuse ? old : { planYear: plan.planYear, codes: await activityCodes(plan.planCode), retrievedAt: new Date().toISOString() };
-    reuse ? t.listsReused++ : t.listsFetched++;
+    if (!FULL && old && !recent(plan.planYear) && !due(old.retrievedAt, plan.planCode)) {
+      planLists[plan.planCode] = old;
+      c.listsReused++;
+    } else {
+      try {
+        planLists[plan.planCode] = { planYear: plan.planYear, codes: await activityCodes(plan.planCode), retrievedAt: new Date().toISOString() };
+        c.listsFetched++;
+      } catch {
+        c.listsFailed++;
+        if (!old) continue;
+        planLists[plan.planCode] = old;
+      }
+    }
     for (const code of planLists[plan.planCode].codes) {
       const cur = codes.get(code);
       if (!cur || plan.planYear < cur.planYear) codes.set(code, plan);
@@ -160,16 +177,21 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
     const old = prev?.works?.[code];
     const oldStatus = String(old?.section?.activityStts ?? '').trim();
     const fetchIt = FULL || !old || due(old.retrievedAt, code) || (moneyMoved && (ACTIVE.test(oldStatus) || recent(plan.planYear)));
-    let w;
+    let w = null;
     if (fetchIt) {
-      w = await work(STATE, code, plan.planYear, unit);
-      if (!w) { if (old) { works[code] = old; t.worksReused++; } return; } // a failed fetch keeps the old copy
-      works[code] = { plan: { planCode: plan.planCode, planYear: plan.planYear }, retrievedAt: new Date().toISOString(), ...w };
-      t.worksFetched++;
-    } else {
+      try { w = await work(STATE, code, plan.planYear, unit); } catch { w = null; }
+      if (w) {
+        works[code] = { plan: { planCode: plan.planCode, planYear: plan.planYear }, retrievedAt: new Date().toISOString(), ...w };
+        c.worksFetched++;
+      }
+    }
+    if (!w) {
+      // Not due, or the fetch failed: keep the earlier copy when there is one
+      if (!old) { c.worksFailed++; return; }
+      if (fetchIt) c.worksFailed++;
       works[code] = old;
       w = old;
-      t.worksReused++;
+      c.worksReused++;
     }
     for (const v of vouchersOf(w)) {
       const key = `${v.finyear}|${v.vId}`;
@@ -179,14 +201,23 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
   }));
   await Promise.all(Object.entries(vouchers).map(async ([key, v]) => {
     const old = prevVouchers?.[key];
-    if (old?.details) { v.details = old.details; v.detailsRetrievedAt = old.detailsRetrievedAt; t.detailsReused++; return; }
+    if (old?.details) { v.details = old.details; v.detailsRetrievedAt = old.detailsRetrievedAt; c.detailsReused++; return; }
     if (SKIP_DETAILS) return;
-    v.details = keepVoucherDetail(await voucherDetail(STATE, unit, v.finyear, v.vId));
-    v.detailsRetrievedAt = new Date().toISOString();
+    // One voucher the portal can't answer must not cost the whole body
+    try {
+      v.details = keepVoucherDetail(await voucherDetail(STATE, unit, v.finyear, v.vId));
+      v.detailsRetrievedAt = new Date().toISOString();
+    } catch (err) {
+      v.details = null;
+      v.detailsError = String(err.message).slice(0, 120);
+      c.detailsFailed++;
+    }
   }));
 
   const file = await writeJsonGz(OUT, `${STATE}/${rel}`, { format: FORMAT, state: STATE, retrievedAt: new Date().toISOString(), body, money: moneyNow, planLists, works, vouchers });
   manifest.files[rel] = file;
+  const t = totals(tier);
+  for (const [k, n] of Object.entries(c)) t[k] += n;
   t.bodies++;
   t.works += Object.keys(works).length;
   t.worksWithPayments += Object.values(works).filter((w) => w.expenditure?.probe?.length).length;
@@ -215,7 +246,9 @@ manifest.retries = stats.retries;
 await writeJson(OUT, `${STATE}/manifest.json`, manifest);
 console.log(`done: ${manifest.failed.length} failed, ${stats.requests} requests, ${stats.retries} retries`);
 for (const [tier, t] of Object.entries(manifest.totals)) {
-  console.log(`  ${tier}: ${t.bodies} bodies (${t.moneyMoved} with money moved), ${t.works} works (${t.worksFetched} fetched, ${t.worksReused} reused; ${t.worksWithPayments} with payments), plan lists ${t.listsFetched} fetched, ${t.listsReused} reused`);
-  console.log(`  ${''.padEnd(tier.length)}  ${t.vouchers} vouchers, ${t.withDetails} with details (${t.detailsReused} reused), ${t.lines} lines`);
+  console.log(`  ${tier}: ${t.bodies} bodies (${t.moneyMoved} with money moved), ${t.works} works (${t.worksFetched} fetched, ${t.worksReused} reused, ${t.worksFailed} failed; ${t.worksWithPayments} with payments), plan lists ${t.listsFetched} fetched, ${t.listsReused} reused, ${t.listsFailed} failed`);
+  console.log(`  ${''.padEnd(tier.length)}  ${t.vouchers} vouchers, ${t.withDetails} with details (${t.detailsReused} reused, ${t.detailsFailed} failed), ${t.lines} lines`);
 }
-if (manifest.failed.length) process.exitCode = 1;
+// Exit as soon as the output is flushed: idle keep-alive connections and
+// timers otherwise kept the process alive for minutes after the work was done
+process.stdout.write('', () => process.exit(manifest.failed.length ? 1 : 0));
