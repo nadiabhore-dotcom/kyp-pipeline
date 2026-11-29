@@ -3,6 +3,7 @@
 //
 //   node src/cycle.mjs --state 10 --districts 188,189|all [--years 2020-2026]
 //        [--plan-years 2020-2026] [--prefix staging/] [--min-free-gb 10] [--fetch-only] [--out out]
+//        [--full] [--refresh-days 30]
 //
 // --fetch-only fetches and keeps files locally without uploading (the dry run).
 // A budget refusal or an upload error stops the whole cycle; a district whose
@@ -20,7 +21,10 @@ if (!/^\d{1,2}$/.test(STATE ?? '')) { console.error('--state <code> is required'
 const OUT = opt('out', 'out');
 const MIN_FREE_GB = Number(opt('min-free-gb', 10));
 const FETCH_ONLY = args.includes('--fetch-only');
-const passthrough = ['years', 'plan-years', 'concurrency', 'tiers', 'max-panchayats'].flatMap((n) => (opt(n) ? [`--${n}`, opt(n)] : []));
+const passthrough = [
+  ...['years', 'plan-years', 'concurrency', 'tiers', 'max-panchayats', 'refresh-days'].flatMap((n) => (opt(n) ? [`--${n}`, opt(n)] : [])),
+  ...(args.includes('--full') ? ['--full'] : []),
+];
 const prefix = opt('prefix') ? ['--prefix', opt('prefix')] : [];
 
 const ist = new Date(Date.now() + 330 * 60 * 1000);
