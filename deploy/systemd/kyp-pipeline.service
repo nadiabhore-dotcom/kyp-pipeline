@@ -1,0 +1,17 @@
+# One pipeline cycle in its limited container (deploy/docker-compose.yml).
+# Started by kyp-pipeline.timer; also by hand: systemctl start kyp-pipeline
+[Unit]
+Description=kyp-pipeline: fetch and upload panchayat finance records
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# What to run: state, districts and bucket folder, set by the owner
+EnvironmentFile=/etc/kyp-pipeline/schedule.env
+WorkingDirectory=/opt/kyp-pipeline
+ExecStart=/usr/bin/docker compose -f deploy/docker-compose.yml run --rm pipeline src/cycle.mjs --out /data/out $CYCLE_ARGS
+# A cycle that runs away is stopped; the next night starts clean
+TimeoutStartSec=20h
+Nice=10

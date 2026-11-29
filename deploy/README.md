@@ -75,16 +75,30 @@ Sign a new release (step 2), then:
 ssh <server> '/opt/kyp-pipeline/deploy/update.sh release-YYYY-MM-DD'
 ```
 
-## 7. Schedule
+## 7. Schedule (after staging looked right)
 
-Added after the branch is reviewed and merged: one systemd timer that runs the
-cycle at night.
+One systemd timer runs a cycle each night at 01:30 India time. It never
+starts a second cycle while one is running, and a cycle is stopped after 20
+hours. What it covers lives in `/etc/kyp-pipeline/schedule.env`; start with
+`staging/` and switch to live (remove `--prefix staging/`) only after
+checking staging.
+
+```bash
+ssh <server> 'cp /opt/kyp-pipeline/deploy/systemd/kyp-pipeline.service /opt/kyp-pipeline/deploy/systemd/kyp-pipeline.timer /etc/systemd/system/ && cp /opt/kyp-pipeline/deploy/systemd/schedule.env.example /etc/kyp-pipeline/schedule.env && systemctl daemon-reload && systemctl enable --now kyp-pipeline.timer && systemctl list-timers kyp-pipeline.timer --no-pager'
+```
+
+See the last cycle's log, or stop the schedule:
+
+```bash
+ssh <server> 'journalctl -u kyp-pipeline --since today --no-pager | tail -40'
+ssh <server> 'systemctl disable --now kyp-pipeline.timer'
+```
 
 ## Undo everything
 
 ```bash
-ssh <server> 'cd /opt/kyp-pipeline && docker compose -f deploy/docker-compose.yml down --rmi local; rm -rf /opt/kyp-pipeline /etc/kyp-pipeline'
+ssh <server> 'systemctl disable --now kyp-pipeline.timer; rm -f /etc/systemd/system/kyp-pipeline.service /etc/systemd/system/kyp-pipeline.timer; systemctl daemon-reload; cd /opt/kyp-pipeline && docker compose -f deploy/docker-compose.yml down --rmi local; rm -rf /opt/kyp-pipeline /etc/kyp-pipeline'
 ```
 
-This removes the pipeline's image, network, folder, data, settings and trusted
-key, and nothing else.
+This removes the pipeline's schedule, image, network, folder, data, settings
+and trusted key, and nothing else.

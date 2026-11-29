@@ -1,0 +1,13 @@
+# Starts one cycle each night at 01:30 India time, when the portal is quiet.
+# A cycle still running is never started twice; a night missed while the
+# server was off is run once at the next boot.
+[Unit]
+Description=kyp-pipeline nightly cycle
+
+[Timer]
+OnCalendar=*-*-* 01:30:00 Asia/Kolkata
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
