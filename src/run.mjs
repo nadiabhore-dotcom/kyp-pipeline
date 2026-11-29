@@ -136,14 +136,18 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
   }
 }
 
-let done = 0;
-for (let i = 0; i < bodies.length; i += 25) {
-  await Promise.all(bodies.slice(i, i + 25).map(async (b) => {
+// A rolling pool: a new body starts as soon as one finishes, so a slow body
+// never leaves the request slots idle (fixed batches waited for their slowest)
+let done = 0, next = 0;
+await Promise.all(Array.from({ length: 25 }, async () => {
+  while (next < bodies.length) {
+    const b = bodies[next++];
     // A failed body keeps its previous file; the run reports it
     try { await fetchBody(b); } catch (err) { manifest.failed.push({ tier: b.tier, code: b.unit, error: String(err.message).slice(0, 200) }); }
-    if (++done % 10 === 0 || done === bodies.length) console.log(`  ${done}/${bodies.length} bodies, ${stats.requests} requests`);
-  }));
-}
+    // Retries are the portal pushing back: the signal to slow down
+    if (++done % 10 === 0 || done === bodies.length) console.log(`  ${done}/${bodies.length} bodies, ${stats.requests} requests, ${stats.retries} retries`);
+  }
+}));
 
 manifest.finishedAt = new Date().toISOString();
 manifest.requests = stats.requests;
