@@ -36,6 +36,11 @@ test('storage alone is refused once the bill would pass $3', () => {
   assert.equal(allowed({ storageBytes: 211e9 }), false); // 201 GB over: $3.015
 });
 
+test('a figure that is not a number stops the run instead of passing', () => {
+  assert.throws(() => assertWithinBudget({ storageBytes: 1e9, classA: NaN, classB: 0 }), /not a valid number/);
+  assert.throws(() => assertWithinBudget({ storageBytes: 1e9, classA: 0, classB: 0 }, { classA: Number('x') }), /not a valid number/);
+});
+
 test('planned work counts toward the bill before it runs', () => {
   assert.throws(() => assertWithinBudget({ storageBytes: 0, classA: 899_000, classB: 0 }, { classA: 2000 }), /ceiling/);
 });

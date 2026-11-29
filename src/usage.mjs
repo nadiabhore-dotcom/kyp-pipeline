@@ -92,10 +92,13 @@ export async function usage(token, account) {
 /** Throws unless the planned work keeps the month inside the budget; returns the projected bill. */
 export function assertWithinBudget(used, planned = {}) {
   const after = {
-    storageBytes: used.storageBytes + (planned.storageBytes ?? 0),
-    classA: used.classA + (planned.classA ?? 0),
-    classB: used.classB + (planned.classB ?? 0),
+    storageBytes: (used.storageBytes ?? 0) + (planned.storageBytes ?? 0),
+    classA: (used.classA ?? 0) + (planned.classA ?? 0),
+    classB: (used.classB ?? 0) + (planned.classB ?? 0),
   };
+  // Fail closed: a figure that isn't a number (NaN slips past every comparison) stops the run
+  for (const [k, v] of Object.entries(after)) if (!Number.isFinite(v) || v < 0) throw new Error(`stopped: usage figure ${k} is not a valid number`);
+  if (!Number.isFinite(BUDGET.usdPerMonth) || BUDGET.usdPerMonth < 0) throw new Error('stopped: R2_BUDGET_USD is not a valid number');
   if (after.classA > BUDGET.classAMax) throw new Error(`stopped: ${after.classA} Class A operations this month would pass the ceiling of ${BUDGET.classAMax}`);
   const cost = monthlyCost(after);
   if (cost.total > BUDGET.usdPerMonth) throw new Error(`stopped: this month's R2 bill would reach $${cost.total.toFixed(2)}, over the $${BUDGET.usdPerMonth} budget`);
