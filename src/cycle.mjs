@@ -104,7 +104,9 @@ for (const [i, code] of codes.entries()) {
 
   // A manifest left by the previous district must never be uploaded as this one's
   rmSync(join(OUT, STATE, 'manifest.json'), { force: true });
-  const fetched = await step('run.mjs', ['--state', STATE, '--districts', code, '--out', OUT, ...passthrough], FETCH_TIMEOUT_MS);
+  // When uploading, reuse what another machine already stored for this state
+  const shared = FETCH_ONLY ? [] : ['--remote-cache', '--prefix', PREFIX];
+  const fetched = await step('run.mjs', ['--state', STATE, '--districts', code, '--out', OUT, ...shared, ...passthrough], FETCH_TIMEOUT_MS);
   if (fetched.timedOut || (fetched.code !== 0 && fetched.code !== 1)) {
     const reason = fetched.timedOut ? `fetch passed its ${FETCH_TIMEOUT_MS / 60e3}-minute limit` : `fetch failed (exit ${fetched.code})`;
     console.log(`  district ${code}: ${reason}; moving on`);

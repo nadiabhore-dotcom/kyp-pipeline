@@ -69,18 +69,30 @@ await Promise.all(Array.from({ length: 8 }, async () => {
   }
 }));
 
-// Unchanged files keep the entry of the copy already stored
+// Several machines may upload to the same state at once, so the manifest is
+// merged into whatever is stored right now and written only if nobody wrote
+// it in between; otherwise it is re-read and merged again.
 const uploadedAt = new Date().toISOString();
-const files = { ...(remote?.files ?? {}) };
-for (const [path, f] of changed) files[path] = { ...f, uploadedAt };
-// Runs cover different districts, so each district keeps its own last check
-const districts = { ...(remote?.districts ?? {}) };
-for (const d of local.districts ?? []) {
-  districts[d] = { lastCheckedAt: local.finishedAt, planYears: local.planYears, totals: local.totals, failed: local.failed?.length ?? 0 };
-}
-const merged = {
-  format: local.format, state: STATE, sealedFields: local.sealedFields,
-  files, districts, lastUploadAt: uploadedAt, lastUpload: { uploaded: changed.length, unchanged },
+const mergeInto = (base) => {
+  // Unchanged files keep the entry of the copy already stored
+  const files = { ...(base?.files ?? {}) };
+  for (const [path, f] of changed) files[path] = { ...f, uploadedAt };
+  // Runs cover different districts, so each district keeps its own last check
+  const districts = { ...(base?.districts ?? {}) };
+  for (const d of local.districts ?? []) {
+    districts[d] = { lastCheckedAt: local.finishedAt, planYears: local.planYears, totals: local.totals, failed: local.failed?.length ?? 0 };
+  }
+  return {
+    format: local.format, state: STATE, sealedFields: local.sealedFields,
+    files, districts, lastUploadAt: uploadedAt, lastUpload: { uploaded: changed.length, unchanged },
+  };
 };
-await r2.put(key('manifest.json'), Buffer.from(JSON.stringify(merged)), 'application/json');
+let written = false;
+for (let attempt = 0; attempt < 10 && !written; attempt++) {
+  const current = await r2.getVersioned(key('manifest.json'));
+  const base = current ? JSON.parse(current.bytes.toString('utf8')) : null;
+  written = await r2.putIf(key('manifest.json'), Buffer.from(JSON.stringify(mergeInto(base))), 'application/json', current?.etag ?? null);
+  if (!written) await new Promise((r) => setTimeout(r, 500 + Math.random() * 1500));
+}
+if (!written) throw new Error('the manifest kept changing under this upload; its files are stored and will be listed on the next run');
 console.log(`uploaded ${changed.length} files and the manifest; R2 requests this run: ${r2.counts.put} writes, ${r2.counts.get} reads, ${r2.counts.retries ?? 0} retried after an R2 error`);

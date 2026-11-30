@@ -24,6 +24,8 @@ import { setConcurrency, stats, fy } from './portal.mjs';
 import { keepVoucherDetail, SEALED_LINE_FIELDS } from './fields.mjs';
 import { readJsonGz, writeJsonGz, writeJson } from './store.mjs';
 import { ACTIVE, isDue, sameMoney as sameMoneyIn } from './refresh.mjs';
+import { r2FromEnv } from './r2.mjs';
+import { gunzipSync } from 'node:zlib';
 
 const FORMAT = 3; // 3: one file per body (panchayat, samiti, zila parishad) under body
 const args = process.argv.slice(2);
@@ -31,6 +33,19 @@ const opt = (name, fallback) => { const i = args.indexOf(`--${name}`); return i 
 const STATE = opt('state');
 if (!/^\d{1,2}$/.test(STATE ?? '')) { console.error('--state <code> is required, e.g. --state 10'); process.exit(2); }
 const OUT = opt('out', 'out');
+// --remote-cache: when this machine has no copy of a body, read the one another
+// machine stored in R2 (under --prefix), so work is never repeated across machines
+const PREFIX = opt('prefix', '');
+let remote = null;
+if (args.includes('--remote-cache')) { try { remote = r2FromEnv(); } catch { remote = null; } }
+async function storedCopy(rel) {
+  const local = await readJsonGz(OUT, `${STATE}/${rel}`);
+  if (local || !remote) return local;
+  try {
+    const bytes = await remote.get(`${PREFIX}${STATE}/${rel}`);
+    return bytes ? JSON.parse(gunzipSync(bytes).toString('utf8')) : null;
+  } catch { return null; } // no remote copy reachable: fetch as if new
+}
 const SKIP_DETAILS = args.includes('--skip-details');
 const MAX_GPS = Number(opt('max-panchayats', 0)) || Infinity;
 const FULL = args.includes('--full');
@@ -137,7 +152,7 @@ manifest.totals = {};
 manifest.failed = [];
 
 async function fetchBody({ tier, unit, body, plans, rel }) {
-  const stored = await readJsonGz(OUT, `${STATE}/${rel}`);
+  const stored = await storedCopy(rel);
   const prev = stored?.format === FORMAT ? stored : null;
   const prevVouchers = prev?.vouchers ?? {};
   // Counted here and added to the run's totals only once the file is saved

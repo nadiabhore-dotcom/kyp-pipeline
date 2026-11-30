@@ -12,12 +12,12 @@ export function r2FromEnv(env = process.env) {
   const host = new URL(endpoint).host;
   const counts = { get: 0, put: 0 };
 
-  async function send(method, key, body, contentType) {
+  async function send(method, key, body, contentType, extra = {}) {
     const path = `/${bucket}/${key.split('/').map((s) => encodeURIComponent(s)).join('/')}`;
     const now = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '');
     const day = now.slice(0, 8);
     const payloadHash = sha256(body ?? '');
-    const headers = { host, 'x-amz-content-sha256': payloadHash, 'x-amz-date': now, ...(contentType ? { 'content-type': contentType } : {}) };
+    const headers = { host, 'x-amz-content-sha256': payloadHash, 'x-amz-date': now, ...(contentType ? { 'content-type': contentType } : {}), ...extra };
     const names = Object.keys(headers).sort();
     const canonical = [method, path, '', ...names.map((n) => `${n}:${headers[n]}`), '', names.join(';'), payloadHash].join('\n');
     const scope = `${day}/auto/s3/aws4_request`;
@@ -25,7 +25,7 @@ export function r2FromEnv(env = process.env) {
     const signingKey = hmac(hmac(hmac(hmac(`AWS4${secret}`, day), 'auto'), 's3'), 'aws4_request');
     const signature = createHmac('sha256', signingKey).update(toSign).digest('hex');
     const { host: _h, ...sent } = headers;
-    method === 'GET' ? counts.get++ : counts.put++;
+    if (method === 'GET') counts.get++; else if (method === 'PUT') counts.put++;
     return fetch(`https://${host}${path}`, {
       method, body,
       headers: { ...sent, authorization: `AWS4-HMAC-SHA256 Credential=${keyId}/${scope}, SignedHeaders=${names.join(';')}, Signature=${signature}` },
@@ -45,12 +45,12 @@ export function r2FromEnv(env = process.env) {
   // incident; Cloudflare's advice is to retry with growing pauses. Each retry
   // is one more billed operation, counted in `counts`.
   const RETRY_WAITS = [1000, 2000, 4000, 8000, 16000];
-  async function withRetry(method, key, body, contentType) {
+  async function withRetry(method, key, body, contentType, extra) {
     let lastError;
     for (let attempt = 0; attempt <= RETRY_WAITS.length; attempt++) {
       if (attempt) { counts.retries = (counts.retries ?? 0) + 1; await new Promise((r) => setTimeout(r, RETRY_WAITS[attempt - 1])); }
       let res;
-      try { res = await send(method, key, body, contentType); } catch (err) { lastError = err; continue; }
+      try { res = await send(method, key, body, contentType, extra); } catch (err) { lastError = err; continue; }
       if (res.status >= 500) { lastError = new Error(`R2 ${method} ${key}: HTTP ${res.status}${await reason(res)}`); continue; }
       return res;
     }
@@ -69,6 +69,31 @@ export function r2FromEnv(env = process.env) {
     async put(key, body, contentType = 'application/octet-stream') {
       const res = await withRetry('PUT', key, body, contentType);
       if (!res.ok) throw new Error(`R2 PUT ${key}: HTTP ${res.status}${await reason(res)}`);
+    },
+    /** An object's bytes and version tag (ETag), or null when it does not exist. */
+    async getVersioned(key) {
+      const res = await withRetry('GET', key);
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`R2 GET ${key}: HTTP ${res.status}${await reason(res)}`);
+      // JSON is served compressed with a weak tag (W/"..."); If-Match needs the strong form
+      const etag = (res.headers.get('etag') ?? '').replace(/^W\//, '') || null;
+      return { bytes: Buffer.from(await res.arrayBuffer()), etag };
+    },
+    /**
+     * Writes only if the object is still at version `ifMatch`, or, with
+     * ifMatch null, only if it does not exist yet. Returns false when another
+     * writer got there first, so the caller re-reads and tries again.
+     */
+    async putIf(key, body, contentType, ifMatch) {
+      const res = await withRetry('PUT', key, body, contentType, ifMatch ? { 'if-match': ifMatch } : { 'if-none-match': '*' });
+      if (res.status === 412) return false;
+      if (!res.ok) throw new Error(`R2 PUT ${key}: HTTP ${res.status}${await reason(res)}`);
+      return true;
+    },
+    /** Removes an object; deletes are free on R2. */
+    async del(key) {
+      const res = await withRetry('DELETE', key);
+      if (!res.ok && res.status !== 404) throw new Error(`R2 DELETE ${key}: HTTP ${res.status}${await reason(res)}`);
     },
   };
 }
