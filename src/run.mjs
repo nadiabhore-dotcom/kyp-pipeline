@@ -204,9 +204,13 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
   };
   // Not due, or the request failed: the year's stored works stand (a format 3
   // copy has none for the web service's years, so those are always asked)
+  // Works of plan years this run does not cover (--plan-years) are kept too
+  const covered = new Set(PLAN_YEARS.map(fy));
   for (const [code, w] of Object.entries(prev?.works ?? {})) {
-    if (keepOld.has(w.plan?.planYear) && !works[code]) { works[code] = w; c.worksReused++; noteVouchers(code, w); }
+    const y = w.plan?.planYear;
+    if ((keepOld.has(y) || !covered.has(y)) && !works[code]) { works[code] = w; c.worksReused++; noteVouchers(code, w); }
   }
+  for (const [y, v] of Object.entries(prev?.wsYears ?? {})) if (!covered.has(y)) wsYears[y] = v;
   const jobs = [];
   for (const [planYear, y] of Object.entries(fetched)) {
     const approvals = new Map(y.approvals.map((a) => [String(a.activityCd), a]));
