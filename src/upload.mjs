@@ -1,6 +1,6 @@
 // Upload a run's output to R2, inside the free tier.
 //
-//   node --env-file=.env src/upload.mjs --state 10 --out out [--prefix staging/] [--dry-run] [--max-uploads 20000]
+//   node --env-file=.env src/upload.mjs --state 10 --out out [--prefix staging/] [--manifest manifest.json] [--dry-run] [--max-uploads 20000]
 //
 // --prefix puts everything under that folder of the bucket (staging/ for
 // trial runs), so a trial never touches the live files.
@@ -38,7 +38,11 @@ const key = (path) => `${PREFIX}${STATE}/${path}`;
 const { CF_USAGE_TOKEN, CF_ACCOUNT_ID } = process.env;
 if (!CF_USAGE_TOKEN || !CF_ACCOUNT_ID) { console.error('CF_USAGE_TOKEN and CF_ACCOUNT_ID are required: uploads never run without the cost check'); process.exit(2); }
 
-const local = JSON.parse(await readFile(join(OUT, STATE, 'manifest.json'), 'utf8'));
+// --manifest: which local manifest lists this upload's files (the cycle keeps
+// one per district so the next district can be fetched while this one uploads)
+const MANIFEST = opt('manifest', 'manifest.json');
+if (!/^manifest[\w.-]*\.json$/.test(MANIFEST)) { console.error('--manifest must be a manifest file name such as manifest-188.json'); process.exit(2); }
+const local = JSON.parse(await readFile(join(OUT, STATE, MANIFEST), 'utf8'));
 const r2 = r2FromEnv();
 
 const used = await usage(CF_USAGE_TOKEN, CF_ACCOUNT_ID);

@@ -18,7 +18,7 @@
 // minutes and at every step, so its state can be read without logging in.
 // Output is codes and counts only, so the status file is too.
 import { spawn } from 'node:child_process';
-import { mkdirSync, rmSync, readFileSync } from 'node:fs';
+import { mkdirSync, rmSync, readFileSync, renameSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { districts as listDistricts } from './sources.mjs';
@@ -57,7 +57,8 @@ mkdirSync(OUT, { recursive: true });
 let r2 = null;
 try { r2 = FETCH_ONLY ? null : r2FromEnv(); } catch { r2 = null; }
 // What this pass is: the options that shape what gets fetched
-const passKey = JSON.stringify(passthrough);
+// (how many requests are in flight does not change what a pass fetches)
+const passKey = JSON.stringify(passthrough.filter((a, k, all) => a !== '--concurrency' && all[k - 1] !== '--concurrency'));
 const status = {
   state: STATE, prefix: PREFIX || null, host: hostname(), startedAt: new Date().toISOString(), passKey,
   districts: codes.length, done: [], failed: [], current: null, lastLines: [], finishedAt: null, outcome: 'running',
@@ -117,10 +118,55 @@ async function finish(outcome, exitCode) {
 
 console.log(`cycle: state ${STATE}, ${codes.length} district(s), ${FETCH_ONLY ? 'fetch only (no upload)' : `upload to ${PREFIX || 'live'}`}`);
 await report();
+
+// A district's upload runs while the next district is fetched (uploads took
+// 30 to 40% of each district's time). One upload at a time, each from its own
+// manifest file; a guard's refusal is seen at the latest one district later.
+const uploadArgs = (manifest) => ['--state', STATE, '--out', OUT, '--manifest', manifest, ...(PREFIX ? ['--prefix', PREFIX] : [])];
+async function uploadDistrict(code) {
+  const manifest = `manifest-${code}.json`;
+  let uploaded = await step('upload.mjs', uploadArgs(manifest), UPLOAD_TIMEOUT_MS);
+  if (uploaded.code === 3) return { code, guard: true };
+  if (uploaded.code !== 0) {
+    console.log(`  upload of district ${code} failed${uploaded.timedOut ? ' (time limit)' : ''}; retrying in a minute`);
+    await sleep(60e3);
+    uploaded = await step('upload.mjs', uploadArgs(manifest), UPLOAD_TIMEOUT_MS);
+    if (uploaded.code === 3) return { code, guard: true };
+  }
+  if (uploaded.code !== 0) {
+    status.failed.push({ code, reason: `upload failed twice${uploaded.timedOut ? ' (time limit)' : ''}`, at: new Date().toISOString() });
+    console.log(`  district ${code}: upload failed twice; moving on (its files stay local and go up next time)`);
+    return { code };
+  }
+  if (DROP_LOCAL) {
+    try {
+      const m = JSON.parse(readFileSync(join(OUT, STATE, manifest), 'utf8'));
+      for (const rel of Object.keys(m.files ?? {})) if (!rel.startsWith('fund-flows/')) rmSync(join(OUT, STATE, rel), { force: true });
+    } catch (err) { console.log(`  could not drop local files of district ${code}: ${String(err.message).slice(0, 120)}`); }
+  }
+  rmSync(join(OUT, STATE, manifest), { force: true });
+  status.done.push({ code, at: new Date().toISOString() });
+  status.uploading = null;
+  await report();
+  return { code };
+}
+let pending = null; // the upload in flight
+async function settle() {
+  if (!pending) return;
+  const r = await pending;
+  pending = null;
+  if (r.guard) {
+    console.log(`\nA guard refused the upload at district ${r.code}; stopping the cycle`);
+    status.failed.push({ code: r.code, reason: 'a guard refused the upload', at: new Date().toISOString() });
+    await finish('stopped by a guard', 3);
+  }
+}
+
 for (const [i, code] of codes.entries()) {
   if (finishedBefore.has(code)) continue;
   try { assertFreeSpace(freeBytes(OUT), MIN_FREE_GB); } catch (err) {
     console.log(String(err.message));
+    await settle();
     await finish('stopped by the disk guard', 3);
   }
   console.log(`\n[${i + 1}/${codes.length}] district ${code}`);
@@ -141,31 +187,12 @@ for (const [i, code] of codes.entries()) {
   if (fetched.code === 1) console.log('  some bodies failed and kept their previous files');
   if (FETCH_ONLY) { status.done.push({ code, at: new Date().toISOString() }); continue; }
 
-  status.current = { code, step: 'upload', since: new Date().toISOString() };
-  await report();
-  let uploaded = await step('upload.mjs', ['--state', STATE, '--out', OUT, ...(PREFIX ? ['--prefix', PREFIX] : [])], UPLOAD_TIMEOUT_MS);
-  if (uploaded.code === 3) {
-    console.log(`\nA guard refused the upload at district ${code}; stopping the cycle`);
-    status.failed.push({ code, reason: 'a guard refused the upload', at: new Date().toISOString() });
-    await finish('stopped by a guard', 3);
-  }
-  if (uploaded.code !== 0) {
-    console.log(`  upload of district ${code} failed${uploaded.timedOut ? ' (time limit)' : ''}; retrying in a minute`);
-    await sleep(60e3);
-    uploaded = await step('upload.mjs', ['--state', STATE, '--out', OUT, ...(PREFIX ? ['--prefix', PREFIX] : [])], UPLOAD_TIMEOUT_MS);
-    if (uploaded.code === 3) await finish('stopped by a guard', 3);
-  }
-  if (uploaded.code !== 0) {
-    status.failed.push({ code, reason: `upload failed twice${uploaded.timedOut ? ' (time limit)' : ''}`, at: new Date().toISOString() });
-    console.log(`  district ${code}: upload failed twice; moving on (its files stay local and go up next time)`);
-    continue;
-  }
-  if (DROP_LOCAL) {
-    try {
-      const m = JSON.parse(readFileSync(join(OUT, STATE, 'manifest.json'), 'utf8'));
-      for (const rel of Object.keys(m.files ?? {})) rmSync(join(OUT, STATE, rel), { force: true });
-    } catch (err) { console.log(`  could not drop local files of district ${code}: ${String(err.message).slice(0, 120)}`); }
-  }
-  status.done.push({ code, at: new Date().toISOString() });
+  // Wait for the previous district's upload, then start this one's and move on
+  await settle();
+  renameSync(join(OUT, STATE, 'manifest.json'), join(OUT, STATE, `manifest-${code}.json`));
+  status.uploading = { code, since: new Date().toISOString() };
+  pending = uploadDistrict(code);
 }
+await settle();
+status.current = null;
 await finish(status.failed.length ? 'finished with failures' : 'finished', status.failed.length ? 1 : 0);
