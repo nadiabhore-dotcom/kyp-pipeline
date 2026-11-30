@@ -69,15 +69,22 @@ export async function work(state, code, planYear, unitCode) {
   const started = STARTED.test(status);
   const approval = started ? await getJson(`/admApprovalSectionData.do?activityCd=${code}`).catch(() => null) : null;
   const progress = /^WORK COMPLETED$/i.test(status) ? await getJson(`/physicalProgressSectionData.do?activityCd=${code}`).catch(() => null) : null;
-  let expenditure = null;
-  if (started) {
-    const base = `/expenditureDetails.do?activityCd=${code}&planYr=${planYear.slice(0, 4)}&stateCd=${state}&plnUntCd=${unitCode}`;
-    const probe = (await getJson(`${base}&outputType=0`)) ?? [];
-    // The typed query lists every payment line; it is slow, so only asked when the probe finds payments
-    const typed = probe.length && section.outputTypCd != null ? (await getJson(`${base}&outputType=${section.outputTypCd}`, 'planWiseActivitiesDetails.do', 120000)) ?? [] : [];
-    expenditure = { probe, typed };
-  }
+  const expenditure = started ? await payments(state, code, planYear, unitCode, section.outputTypCd) : null;
   return { section, approval, progress, expenditure };
+}
+
+export const isStarted = (status) => STARTED.test(String(status ?? '').trim());
+
+/**
+ * A work's payment rows, two ways: without output type, every payment line
+ * (older lines carry v_id 0); with it, the lines that name their voucher (v_id).
+ * The second is only asked when the first finds payments.
+ */
+export async function payments(state, code, planYear, unitCode, outputTypCd) {
+  const base = `/expenditureDetails.do?activityCd=${code}&planYr=${planYear.slice(0, 4)}&stateCd=${state}&plnUntCd=${unitCode}`;
+  const probe = (await getJson(`${base}&outputType=0`)) ?? [];
+  const typed = probe.length && outputTypCd != null ? (await getJson(`${base}&outputType=${outputTypCd}`, 'planWiseActivitiesDetails.do', 120000)) ?? [] : [];
+  return { probe, typed };
 }
 
 /** Distinct vouchers named in a work's payment rows. */
