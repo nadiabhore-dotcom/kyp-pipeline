@@ -184,7 +184,9 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
     const old = prev?.wsYears?.[planYear];
     if (!FULL && old && !(old.paymentsPending && !SKIP_PAYMENTS) && !recent(planYear) && !moneyMoved && !due(old.retrievedAt, `${unit}:${planYear}`)) { wsYears[planYear] = old; keepOld.add(planYear); c.listsReused++; continue; }
     try {
-      fetched[planYear] = await bodyYear(STATE, planYear.slice(0, 4), unit);
+      // The works-only pass asks for the works alone; approvals and progress
+      // come with the payments, when the year is read again
+      fetched[planYear] = await bodyYear(STATE, planYear.slice(0, 4), unit, !SKIP_PAYMENTS);
       // A year read with --skip-payments is read again by the next run that fetches payments
       wsYears[planYear] = { retrievedAt: new Date().toISOString(), works: fetched[planYear].activities.length, ...(SKIP_PAYMENTS ? { paymentsPending: true } : {}) };
       c.listsFetched++;
@@ -219,7 +221,9 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
       const code = String(x.activityCd);
       if (code in works) continue; // listed in two plan years: the earlier one holds it
       works[code] = null;
-      jobs.push({ code, planYear, x, approval: approvals.get(code) ?? null, progress: progress.get(code) ?? null });
+      // Not asked this time: keep what was stored
+      const old = prev?.works?.[code];
+      jobs.push({ code, planYear, x, approval: y.withDetails ? approvals.get(code) ?? null : old?.approval ?? null, progress: y.withDetails ? progress.get(code) ?? null : old?.progress ?? null });
     }
   }
   // A code with no known name: that work's page names it, and the name is

@@ -14,14 +14,17 @@ import { CODES } from './ws-codes.mjs';
 
 const ws = (method, state, year, body) => getJson(`/webservice/${method}/${state}/${year}/${body}`, 'index.jsp', 120000);
 
-/** Works, admin approvals and physical progress of one body for one plan year (three requests). */
-export async function bodyYear(state, year, body) {
+/**
+ * Works of one body for one plan year, and with withDetails their admin
+ * approvals and physical progress too (one request, or three).
+ */
+export async function bodyYear(state, year, body, withDetails = true) {
   const [activities, approvals, progress] = await Promise.all([
     ws('getLbApprovedActivityData', state, year, body),
-    ws('getLbAdmApprovalData', state, year, body),
-    ws('getLbPhysicalProgressData', state, year, body),
+    withDetails ? ws('getLbAdmApprovalData', state, year, body) : null,
+    withDetails ? ws('getLbPhysicalProgressData', state, year, body) : null,
   ]);
-  return { activities: activities ?? [], approvals: approvals ?? [], progress: progress ?? [] };
+  return { activities: activities ?? [], approvals: approvals ?? [], progress: progress ?? [], withDetails };
 }
 
 /**
