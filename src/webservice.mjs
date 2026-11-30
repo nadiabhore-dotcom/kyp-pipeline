@@ -4,12 +4,11 @@
 // LGD code), a block panchayat (block code) or a district panchayat (district
 // code). Checked against the per-work pages on 10,062 works in Bihar and
 // Kerala: same works, status, output type, cost and funding on every one.
-import { readFileSync } from 'node:fs';
 import { getJson } from './portal.mjs';
+import { CODES } from './ws-codes.mjs';
 
 // Code -> name, learnt from works fetched both ways. A code not listed here
-// is resolved by fetching that one work's page instead.
-const CODES = JSON.parse(readFileSync(new URL('./ws-codes.json', import.meta.url), 'utf8'));
+// is resolved by fetching that one work's page instead (see ws-codes.mjs).
 
 const ws = (method, state, year, body) => getJson(`/webservice/${method}/${state}/${year}/${body}`, 'index.jsp', 120000);
 
