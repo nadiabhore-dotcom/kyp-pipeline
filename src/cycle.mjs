@@ -3,7 +3,7 @@
 //
 //   node src/cycle.mjs --state 10 --districts 188,189|all [--years 2020-2026]
 //        [--plan-years 2020-2026] [--prefix staging/] [--min-free-gb 10] [--fetch-only] [--out out]
-//        [--full] [--skip-payments] [--skip-details] [--drop-local] [--refresh-days 30] [--fetch-timeout-min 120] [--upload-timeout-min 30]
+//        [--full] [--skip-payments] [--skip-details] [--defer-rare] [--drop-local] [--resume] [--refresh-days 30] [--fetch-timeout-min 120] [--upload-timeout-min 30]
 //
 // --fetch-only fetches and keeps files locally without uploading (the dry run).
 //
@@ -35,12 +35,15 @@ const FETCH_ONLY = args.includes('--fetch-only');
 const FETCH_TIMEOUT_MS = Number(opt('fetch-timeout-min', 120)) * 60e3;
 const UPLOAD_TIMEOUT_MS = Number(opt('upload-timeout-min', 30)) * 60e3;
 const PREFIX = opt('prefix', '');
+// --resume: skip districts this same pass already finished (read from the
+// status file), so a restart after a code update repeats no work
+const RESUME = args.includes('--resume');
 // --drop-local: once a district is uploaded, delete its local files; later
 // runs read them back from R2 (--remote-cache), so the disk holds one district at a time
 const DROP_LOCAL = args.includes('--drop-local');
 const passthrough = [
   ...['years', 'plan-years', 'concurrency', 'tiers', 'max-panchayats', 'refresh-days'].flatMap((n) => (opt(n) ? [`--${n}`, opt(n)] : [])),
-  ...['--full', '--skip-payments', '--skip-details'].filter((f) => args.includes(f)),
+  ...['--full', '--skip-payments', '--skip-details', '--defer-rare'].filter((f) => args.includes(f)),
 ];
 
 const ist = new Date(Date.now() + 330 * 60 * 1000);
@@ -53,10 +56,26 @@ mkdirSync(OUT, { recursive: true });
 // ── Status file ─────────────────────────────────────────────────────────────
 let r2 = null;
 try { r2 = FETCH_ONLY ? null : r2FromEnv(); } catch { r2 = null; }
+// What this pass is: the options that shape what gets fetched
+const passKey = JSON.stringify(passthrough);
 const status = {
-  state: STATE, prefix: PREFIX || null, host: hostname(), startedAt: new Date().toISOString(),
+  state: STATE, prefix: PREFIX || null, host: hostname(), startedAt: new Date().toISOString(), passKey,
   districts: codes.length, done: [], failed: [], current: null, lastLines: [], finishedAt: null, outcome: 'running',
 };
+const finishedBefore = new Set();
+if (RESUME && r2) {
+  try {
+    const prior = JSON.parse((await r2.get(`${PREFIX}status/${STATE}.json`)).toString('utf8'));
+    const ageDays = (Date.now() - Date.parse(prior.startedAt)) / 864e5;
+    // Status files written before passKey existed (30 November 2026) count as the same pass
+    const samePass = prior.passKey === passKey || (prior.passKey === undefined && Date.parse(prior.startedAt) < Date.parse('2026-12-01T00:00:00Z'));
+    if (samePass && ageDays < 4) {
+      for (const d of prior.done ?? []) if (codes.includes(d.code)) { finishedBefore.add(d.code); status.done.push(d); }
+      status.startedAt = prior.startedAt;
+    }
+  } catch { /* no earlier status: start from the beginning */ }
+  if (finishedBefore.size) console.log(`resuming: ${finishedBefore.size} district(s) already done in this pass`);
+}
 async function report() {
   if (!r2) return;
   status.updatedAt = new Date().toISOString();
@@ -99,6 +118,7 @@ async function finish(outcome, exitCode) {
 console.log(`cycle: state ${STATE}, ${codes.length} district(s), ${FETCH_ONLY ? 'fetch only (no upload)' : `upload to ${PREFIX || 'live'}`}`);
 await report();
 for (const [i, code] of codes.entries()) {
+  if (finishedBefore.has(code)) continue;
   try { assertFreeSpace(freeBytes(OUT), MIN_FREE_GB); } catch (err) {
     console.log(String(err.message));
     await finish('stopped by the disk guard', 3);

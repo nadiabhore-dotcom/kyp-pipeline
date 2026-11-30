@@ -1,7 +1,7 @@
 // Fetch one state's panchayat finance records from eGramSwaraj into files.
 //
 //   node --env-file=.env src/run.mjs --state 10 [--years 2020-2025] [--plan-years 2020-2025]
-//        [--districts 188,189] [--max-panchayats 50] [--concurrency 16] [--out out] [--skip-details] [--skip-payments]
+//        [--districts 188,189] [--max-panchayats 50] [--concurrency 16] [--out out] [--skip-details] [--skip-payments] [--defer-rare]
 //
 // --years and --plan-years are starting years (2024 means 2024-2025).
 // Per body: its works, approvals and progress from the public web service
@@ -51,6 +51,10 @@ async function storedCopy(rel) {
 const SKIP_DETAILS = args.includes('--skip-details');
 // --skip-payments: works only, no payment rows (a later run without it fetches them)
 const SKIP_PAYMENTS = args.includes('--skip-payments');
+// --defer-rare: abandoned, under-approval and acquisition works (almost never
+// paid: 214 of 68,577 in Bihar and Kerala) wait for the next full pass
+const DEFER_RARE = args.includes('--defer-rare');
+const RARELY_PAID = /^(WORK ABANDONED|UNDER APPROVAL|ACQUISITION)$/i;
 const MAX_GPS = Number(opt('max-panchayats', 0)) || Infinity;
 const FULL = args.includes('--full');
 const REFRESH_DAYS = Number(opt('refresh-days', 30));
@@ -182,13 +186,13 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
   const keepOld = new Set(); // plan years whose stored works are kept as they are
   for (const planYear of years) {
     const old = prev?.wsYears?.[planYear];
-    if (!FULL && old && !(old.paymentsPending && !SKIP_PAYMENTS) && !recent(planYear) && !moneyMoved && !due(old.retrievedAt, `${unit}:${planYear}`)) { wsYears[planYear] = old; keepOld.add(planYear); c.listsReused++; continue; }
+    if (!FULL && old && !(old.paymentsPending && !SKIP_PAYMENTS && (old.paymentsPending !== 'rare' || !DEFER_RARE)) && !recent(planYear) && !moneyMoved && !due(old.retrievedAt, `${unit}:${planYear}`)) { wsYears[planYear] = old; keepOld.add(planYear); c.listsReused++; continue; }
     try {
       // The works-only pass asks for the works alone; approvals and progress
       // come with the payments, when the year is read again
       fetched[planYear] = await bodyYear(STATE, planYear.slice(0, 4), unit, !SKIP_PAYMENTS);
       // A year read with --skip-payments is read again by the next run that fetches payments
-      wsYears[planYear] = { retrievedAt: new Date().toISOString(), works: fetched[planYear].activities.length, ...(SKIP_PAYMENTS ? { paymentsPending: true } : {}) };
+      wsYears[planYear] = { retrievedAt: new Date().toISOString(), works: fetched[planYear].activities.length, };
       c.listsFetched++;
     } catch {
       c.listsFailed++;
@@ -234,6 +238,7 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
     try { j.page = await getJson(`/activitySectionData.do?activityCd=${j.code}`); c.pagesFetched++; } catch { j.page = null; }
     if (j.page) learn(j.x, j.page);
   }
+  const pendingYears = new Set(); // years with works whose payments wait for a later run
   await Promise.all(jobs.map(async ({ code, planYear, x, approval, progress, page }) => {
     const old = prev?.works?.[code];
     const oldStatus = String(old?.section?.activityStts ?? '').trim();
@@ -244,7 +249,8 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
     if (isStarted(status)) {
       const changed = status.toUpperCase() !== oldStatus.toUpperCase();
       const fetchIt = FULL || !old?.expenditure || changed || due(old.paymentsAt ?? old.retrievedAt, code) || (moneyMoved && (ACTIVE.test(status) || recent(planYear)));
-      if (fetchIt && SKIP_PAYMENTS) { expenditure = old?.expenditure ?? null; c.paymentsSkipped++; }
+      const defer = SKIP_PAYMENTS || (DEFER_RARE && RARELY_PAID.test(status) && !old?.expenditure);
+      if (fetchIt && defer) { expenditure = old?.expenditure ?? null; c.paymentsSkipped++; if (!expenditure) pendingYears.add(planYear); }
       else if (fetchIt) {
         try { expenditure = await payments(STATE, code, planYear, unit, section.outputTypCd); c.worksFetched++; } catch { expenditure = null; }
         if (!expenditure) { c.worksFailed++; expenditure = old?.expenditure ?? null; }
@@ -256,6 +262,9 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
     noteVouchers(code, w);
   }));
   for (const [k, w] of Object.entries(works)) if (!w) delete works[k];
+  // Such a year is read again by the next run that fetches those payments
+  // ('all' after a works-only run, 'rare' when only rarely-paid works wait)
+  for (const y of pendingYears) if (wsYears[y]) wsYears[y] = { ...wsYears[y], paymentsPending: SKIP_PAYMENTS ? 'all' : 'rare' };
   await Promise.all(Object.entries(vouchers).map(async ([key, v]) => {
     const old = prevVouchers?.[key];
     if (old?.details) { v.details = old.details; v.detailsRetrievedAt = old.detailsRetrievedAt; c.detailsReused++; return; }
