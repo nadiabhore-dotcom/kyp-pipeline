@@ -1,18 +1,27 @@
 // Runs districts one after another: fetch, then upload, checking free disk
-// before each. Built for a server shared with other apps.
+// before each. Built for a server shared with other apps, running unattended.
 //
 //   node src/cycle.mjs --state 10 --districts 188,189|all [--years 2020-2026]
 //        [--plan-years 2020-2026] [--prefix staging/] [--min-free-gb 10] [--fetch-only] [--out out]
-//        [--full] [--refresh-days 30]
+//        [--full] [--refresh-days 30] [--fetch-timeout-min 120] [--upload-timeout-min 30]
 //
 // --fetch-only fetches and keeps files locally without uploading (the dry run).
-// A budget refusal or an upload error stops the whole cycle; a district whose
-// fetch fails is reported and the cycle moves on.
-import { spawnSync } from 'node:child_process';
+//
+// How it heals itself:
+// - a guard's refusal (budget, upload cap, disk floor) stops the cycle: that is protection;
+// - a district whose fetch fails or runs past its time limit is recorded and skipped;
+// - a failed upload is retried once after a pause, then recorded and skipped.
+// How it reports: with R2 settings present, it writes <prefix>status/<state>.json
+// (current district and step, done, failed, last output lines) every two
+// minutes and at every step, so its state can be read without logging in.
+// Output is codes and counts only, so the status file is too.
+import { spawn } from 'node:child_process';
 import { mkdirSync, rmSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { districts as listDistricts } from './sources.mjs';
 import { freeBytes, assertFreeSpace } from './disk.mjs';
+import { r2FromEnv } from './r2.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : fallback; };
@@ -21,35 +30,109 @@ if (!/^\d{1,2}$/.test(STATE ?? '')) { console.error('--state <code> is required'
 const OUT = opt('out', 'out');
 const MIN_FREE_GB = Number(opt('min-free-gb', 10));
 const FETCH_ONLY = args.includes('--fetch-only');
+const FETCH_TIMEOUT_MS = Number(opt('fetch-timeout-min', 120)) * 60e3;
+const UPLOAD_TIMEOUT_MS = Number(opt('upload-timeout-min', 30)) * 60e3;
+const PREFIX = opt('prefix', '');
 const passthrough = [
   ...['years', 'plan-years', 'concurrency', 'tiers', 'max-panchayats', 'refresh-days'].flatMap((n) => (opt(n) ? [`--${n}`, opt(n)] : [])),
   ...(args.includes('--full') ? ['--full'] : []),
 ];
-const prefix = opt('prefix') ? ['--prefix', opt('prefix')] : [];
 
 const ist = new Date(Date.now() + 330 * 60 * 1000);
 const currentFy = ist.getUTCMonth() >= 3 ? ist.getUTCFullYear() : ist.getUTCFullYear() - 1;
 const spec = opt('districts');
 if (!spec) { console.error('--districts <codes> or --districts all is required'); process.exit(2); }
 const codes = spec === 'all' ? (await listDistricts(STATE, currentFy)).map((d) => d.code) : spec.split(',');
-
 mkdirSync(OUT, { recursive: true });
-const node = (script, extra) => spawnSync(process.execPath, [join(import.meta.dirname, script), ...extra], { stdio: 'inherit', env: process.env });
-const summary = { fetched: [], failed: [] };
 
-console.log(`cycle: state ${STATE}, ${codes.length} district(s), ${FETCH_ONLY ? 'fetch only (no upload)' : `upload to ${opt('prefix') || 'live'}`}`);
+// ── Status file ─────────────────────────────────────────────────────────────
+let r2 = null;
+try { r2 = FETCH_ONLY ? null : r2FromEnv(); } catch { r2 = null; }
+const status = {
+  state: STATE, prefix: PREFIX || null, host: hostname(), startedAt: new Date().toISOString(),
+  districts: codes.length, done: [], failed: [], current: null, lastLines: [], finishedAt: null, outcome: 'running',
+};
+async function report() {
+  if (!r2) return;
+  status.updatedAt = new Date().toISOString();
+  try { status.freeGb = Number((freeBytes(OUT) / 1e9).toFixed(1)); } catch {}
+  // Never let a status write break the cycle
+  try { await r2.put(`${PREFIX}status/${STATE}.json`, Buffer.from(JSON.stringify(status)), 'application/json'); } catch {}
+}
+const heartbeat = setInterval(report, 120e3);
+
+// ── Child steps with a time limit; their output is passed through and kept ──
+function step(script, extra, timeoutMs) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [join(import.meta.dirname, script), ...extra], { env: process.env });
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 10e3).unref(); }, timeoutMs);
+    const keep = (chunk, stream) => {
+      stream.write(chunk);
+      for (const line of String(chunk).split('\n').map((l) => l.trim()).filter(Boolean)) {
+        status.lastLines.push(line.slice(0, 200));
+        if (status.lastLines.length > 12) status.lastLines.shift();
+      }
+    };
+    child.stdout.on('data', (c) => keep(c, process.stdout));
+    child.stderr.on('data', (c) => keep(c, process.stderr));
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, timedOut }); });
+  });
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function finish(outcome, exitCode) {
+  clearInterval(heartbeat);
+  status.current = null;
+  status.outcome = outcome;
+  status.finishedAt = new Date().toISOString();
+  await report();
+  console.log(`\ncycle ${outcome}: ${status.done.length} district(s) done, ${status.failed.length} failed${status.failed.length ? ` (${status.failed.map((f) => f.code).join(', ')})` : ''}`);
+  process.exit(exitCode);
+}
+
+console.log(`cycle: state ${STATE}, ${codes.length} district(s), ${FETCH_ONLY ? 'fetch only (no upload)' : `upload to ${PREFIX || 'live'}`}`);
+await report();
 for (const [i, code] of codes.entries()) {
-  assertFreeSpace(freeBytes(OUT), MIN_FREE_GB);
+  try { assertFreeSpace(freeBytes(OUT), MIN_FREE_GB); } catch (err) {
+    console.log(String(err.message));
+    await finish('stopped by the disk guard', 1);
+  }
   console.log(`\n[${i + 1}/${codes.length}] district ${code}`);
+  status.current = { code, step: 'fetch', since: new Date().toISOString() };
+  await report();
+
   // A manifest left by the previous district must never be uploaded as this one's
   rmSync(join(OUT, STATE, 'manifest.json'), { force: true });
-  const fetched = node('run.mjs', ['--state', STATE, '--districts', code, '--out', OUT, ...passthrough]);
-  if (fetched.status !== 0 && fetched.status !== 1) { summary.failed.push(code); console.log(`  fetch of district ${code} failed (exit ${fetched.status}); moving on`); continue; }
-  if (fetched.status === 1) console.log('  some bodies failed and kept their previous files');
-  summary.fetched.push(code);
-  if (FETCH_ONLY) continue;
-  const uploaded = node('upload.mjs', ['--state', STATE, '--out', OUT, ...prefix]);
-  if (uploaded.status !== 0) { console.log(`\ncycle stopped at district ${code}: the upload step refused or failed`); process.exit(1); }
+  const fetched = await step('run.mjs', ['--state', STATE, '--districts', code, '--out', OUT, ...passthrough], FETCH_TIMEOUT_MS);
+  if (fetched.timedOut || (fetched.code !== 0 && fetched.code !== 1)) {
+    const reason = fetched.timedOut ? `fetch passed its ${FETCH_TIMEOUT_MS / 60e3}-minute limit` : `fetch failed (exit ${fetched.code})`;
+    console.log(`  district ${code}: ${reason}; moving on`);
+    status.failed.push({ code, reason, at: new Date().toISOString() });
+    continue;
+  }
+  if (fetched.code === 1) console.log('  some bodies failed and kept their previous files');
+  if (FETCH_ONLY) { status.done.push({ code, at: new Date().toISOString() }); continue; }
+
+  status.current = { code, step: 'upload', since: new Date().toISOString() };
+  await report();
+  let uploaded = await step('upload.mjs', ['--state', STATE, '--out', OUT, ...(PREFIX ? ['--prefix', PREFIX] : [])], UPLOAD_TIMEOUT_MS);
+  if (uploaded.code === 3) {
+    console.log(`\nA guard refused the upload at district ${code}; stopping the cycle`);
+    status.failed.push({ code, reason: 'a guard refused the upload', at: new Date().toISOString() });
+    await finish('stopped by a guard', 1);
+  }
+  if (uploaded.code !== 0) {
+    console.log(`  upload of district ${code} failed${uploaded.timedOut ? ' (time limit)' : ''}; retrying in a minute`);
+    await sleep(60e3);
+    uploaded = await step('upload.mjs', ['--state', STATE, '--out', OUT, ...(PREFIX ? ['--prefix', PREFIX] : [])], UPLOAD_TIMEOUT_MS);
+    if (uploaded.code === 3) await finish('stopped by a guard', 1);
+  }
+  if (uploaded.code !== 0) {
+    status.failed.push({ code, reason: `upload failed twice${uploaded.timedOut ? ' (time limit)' : ''}`, at: new Date().toISOString() });
+    console.log(`  district ${code}: upload failed twice; moving on (its files stay local and go up next time)`);
+    continue;
+  }
+  status.done.push({ code, at: new Date().toISOString() });
 }
-console.log(`\ncycle done: ${summary.fetched.length} district(s) fetched, ${summary.failed.length} failed${summary.failed.length ? ` (${summary.failed.join(', ')})` : ''}; ${(freeBytes(OUT) / 1e9).toFixed(1)} GB free`);
-if (summary.failed.length) process.exitCode = 1;
+await finish(status.failed.length ? 'finished with failures' : 'finished', status.failed.length ? 1 : 0);

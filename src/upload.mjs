@@ -16,6 +16,15 @@ import { join } from 'node:path';
 import { r2FromEnv } from './r2.mjs';
 import { BUDGET, usage, assertWithinBudget, monthlyCost } from './usage.mjs';
 
+// Exit 3 when a guard refused (budget, --max-uploads): the caller must stop.
+// Exit 1 for anything else (network, R2): the caller may retry or move on.
+const fail = (err) => {
+  console.error(String(err?.message ?? err));
+  process.exit(/^stopped:/.test(String(err?.message ?? '')) ? 3 : 1);
+};
+process.on('uncaughtException', fail);
+process.on('unhandledRejection', fail);
+
 const args = process.argv.slice(2);
 const opt = (name, fallback) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : fallback; };
 const STATE = opt('state');
@@ -74,4 +83,4 @@ const merged = {
   files, districts, lastUploadAt: uploadedAt, lastUpload: { uploaded: changed.length, unchanged },
 };
 await r2.put(key('manifest.json'), Buffer.from(JSON.stringify(merged)), 'application/json');
-console.log(`uploaded ${changed.length} files and the manifest; R2 requests this run: ${r2.counts.put} writes, ${r2.counts.get} reads`);
+console.log(`uploaded ${changed.length} files and the manifest; R2 requests this run: ${r2.counts.put} writes, ${r2.counts.get} reads, ${r2.counts.retries ?? 0} retried after an R2 error`);

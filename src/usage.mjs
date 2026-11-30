@@ -35,14 +35,26 @@ const FREE = new Set(['DeleteObject', 'DeleteBucket', 'AbortMultipartUpload']);
 
 const API = 'https://api.cloudflare.com/client/v4';
 
+// A passing network error or a 5xx from Cloudflare is retried; anything else
+// is returned to the caller as it is
 async function cf(token, path, body) {
-  const res = await fetch(API + path, {
-    method: body ? 'POST' : 'GET',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(60000),
-  });
-  return { status: res.status, json: await res.json().catch(() => ({})) };
+  let last;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const res = await fetch(API + path, {
+        method: body ? 'POST' : 'GET',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(60000),
+      });
+      if (res.status >= 500) throw new Error(`Cloudflare API HTTP ${res.status}`);
+      return { status: res.status, json: await res.json().catch(() => ({})) };
+    } catch (err) {
+      last = err;
+      await new Promise((r) => setTimeout(r, 5000 * (attempt + 1)));
+    }
+  }
+  throw last;
 }
 
 export async function verifyToken(token, account) {

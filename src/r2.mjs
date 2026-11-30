@@ -41,17 +41,33 @@ export function r2FromEnv(env = process.env) {
     return code ? ` ${code}${message ? `: ${message}` : ''}` : '';
   };
 
+  // R2 sometimes answers 5xx (often 503) or drops a connection with no posted
+  // incident; Cloudflare's advice is to retry with growing pauses. Each retry
+  // is one more billed operation, counted in `counts`.
+  const RETRY_WAITS = [1000, 2000, 4000, 8000, 16000];
+  async function withRetry(method, key, body, contentType) {
+    let lastError;
+    for (let attempt = 0; attempt <= RETRY_WAITS.length; attempt++) {
+      if (attempt) { counts.retries = (counts.retries ?? 0) + 1; await new Promise((r) => setTimeout(r, RETRY_WAITS[attempt - 1])); }
+      let res;
+      try { res = await send(method, key, body, contentType); } catch (err) { lastError = err; continue; }
+      if (res.status >= 500) { lastError = new Error(`R2 ${method} ${key}: HTTP ${res.status}${await reason(res)}`); continue; }
+      return res;
+    }
+    throw lastError;
+  }
+
   return {
     counts,
     /** An object's bytes, or null when it does not exist. */
     async get(key) {
-      const res = await send('GET', key);
+      const res = await withRetry('GET', key);
       if (res.status === 404) return null;
       if (!res.ok) throw new Error(`R2 GET ${key}: HTTP ${res.status}${await reason(res)}`);
       return Buffer.from(await res.arrayBuffer());
     },
     async put(key, body, contentType = 'application/octet-stream') {
-      const res = await send('PUT', key, body, contentType);
+      const res = await withRetry('PUT', key, body, contentType);
       if (!res.ok) throw new Error(`R2 PUT ${key}: HTTP ${res.status}${await reason(res)}`);
     },
   };
