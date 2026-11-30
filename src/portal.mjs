@@ -26,12 +26,19 @@ export function getJson(path, referer, timeoutMs = 90000) {
     for (let attempt = 0; attempt < 4; attempt++) {
       try {
         stats.requests++;
-        const res = await fetch(HOST + path, {
-          headers: { Accept: 'application/json, text/plain, */*', 'User-Agent': 'Mozilla/5.0', Referer: `${HOST}/${referer}` },
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-        if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
-        const body = (await res.text()).trim();
+        // A hard deadline as well as the abort signal: a connection that stalled
+        // mid-reply once outlived its signal by over ten minutes
+        const ctrl = new AbortController();
+        let timer;
+        const deadline = new Promise((_, reject) => { timer = setTimeout(() => { ctrl.abort(); reject(new Error('timed out')); }, timeoutMs); });
+        const body = await Promise.race([deadline, (async () => {
+          const res = await fetch(HOST + path, {
+            headers: { Accept: 'application/json, text/plain, */*', 'User-Agent': 'Mozilla/5.0', Referer: `${HOST}/${referer}` },
+            signal: ctrl.signal,
+          });
+          if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+          return (await res.text()).trim();
+        })()]).finally(() => clearTimeout(timer));
         if (!body) { if (++empties >= 2) return null; attempt--; await sleep(500); continue; }
         if (body[0] !== '[' && body[0] !== '{') throw new Error('non-JSON response');
         // Some records carry raw newlines inside strings, which JSON.parse rejects

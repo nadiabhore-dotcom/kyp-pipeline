@@ -58,6 +58,7 @@ const RARELY_PAID = /^(WORK ABANDONED|UNDER APPROVAL|ACQUISITION)$/i;
 const MAX_GPS = Number(opt('max-panchayats', 0)) || Infinity;
 const FULL = args.includes('--full');
 const REFRESH_DAYS = Number(opt('refresh-days', 30));
+const BODY_LIMIT_MS = Number(opt('body-limit-min', 15)) * 60e3;
 setConcurrency(Number(opt('concurrency', 16)));
 
 const ist = new Date(Date.now() + 330 * 60 * 1000);
@@ -300,7 +301,12 @@ await Promise.all(Array.from({ length: 25 }, async () => {
   while (next < bodies.length) {
     const b = bodies[next++];
     // A failed body keeps its previous file; the run reports it
-    try { await fetchBody(b); } catch (err) { manifest.failed.push({ tier: b.tier, code: b.unit, error: String(err.message).slice(0, 200) }); }
+    // A body that runs past 15 minutes is given up on (it keeps its previous
+    // file and is fetched again next run), so one stuck body can't hold a district
+    let limit;
+    const watchdog = new Promise((_, reject) => { limit = setTimeout(() => reject(new Error('body took over 15 minutes; left for the next run')), BODY_LIMIT_MS); });
+    try { await Promise.race([fetchBody(b), watchdog]); } catch (err) { manifest.failed.push({ tier: b.tier, code: b.unit, error: String(err.message).slice(0, 200) }); }
+    finally { clearTimeout(limit); }
     // Retries are the portal pushing back: the signal to slow down
     if (++done % 10 === 0 || done === bodies.length) console.log(`  ${done}/${bodies.length} bodies, ${stats.requests} requests, ${stats.retries} retries`);
   }
