@@ -3,9 +3,11 @@
 //
 //   node src/cycle.mjs --state 10 --districts 188,189|all [--years 2020-2026]
 //        [--plan-years 2020-2026] [--prefix staging/] [--min-free-gb 10] [--fetch-only] [--out out]
-//        [--full] [--refresh-days 30] [--fetch-timeout-min 120] [--upload-timeout-min 30]
+//        [--full] [--skip-payments] [--skip-details] [--refresh-days 30] [--fetch-timeout-min 120] [--upload-timeout-min 30]
 //
 // --fetch-only fetches and keeps files locally without uploading (the dry run).
+//
+// Exit codes: 0 finished, 1 finished with failures, 3 stopped by a guard.
 //
 // How it heals itself:
 // - a guard's refusal (budget, upload cap, disk floor) stops the cycle: that is protection;
@@ -35,7 +37,7 @@ const UPLOAD_TIMEOUT_MS = Number(opt('upload-timeout-min', 30)) * 60e3;
 const PREFIX = opt('prefix', '');
 const passthrough = [
   ...['years', 'plan-years', 'concurrency', 'tiers', 'max-panchayats', 'refresh-days'].flatMap((n) => (opt(n) ? [`--${n}`, opt(n)] : [])),
-  ...(args.includes('--full') ? ['--full'] : []),
+  ...['--full', '--skip-payments', '--skip-details'].filter((f) => args.includes(f)),
 ];
 
 const ist = new Date(Date.now() + 330 * 60 * 1000);
@@ -96,7 +98,7 @@ await report();
 for (const [i, code] of codes.entries()) {
   try { assertFreeSpace(freeBytes(OUT), MIN_FREE_GB); } catch (err) {
     console.log(String(err.message));
-    await finish('stopped by the disk guard', 1);
+    await finish('stopped by the disk guard', 3);
   }
   console.log(`\n[${i + 1}/${codes.length}] district ${code}`);
   status.current = { code, step: 'fetch', since: new Date().toISOString() };
@@ -122,13 +124,13 @@ for (const [i, code] of codes.entries()) {
   if (uploaded.code === 3) {
     console.log(`\nA guard refused the upload at district ${code}; stopping the cycle`);
     status.failed.push({ code, reason: 'a guard refused the upload', at: new Date().toISOString() });
-    await finish('stopped by a guard', 1);
+    await finish('stopped by a guard', 3);
   }
   if (uploaded.code !== 0) {
     console.log(`  upload of district ${code} failed${uploaded.timedOut ? ' (time limit)' : ''}; retrying in a minute`);
     await sleep(60e3);
     uploaded = await step('upload.mjs', ['--state', STATE, '--out', OUT, ...(PREFIX ? ['--prefix', PREFIX] : [])], UPLOAD_TIMEOUT_MS);
-    if (uploaded.code === 3) await finish('stopped by a guard', 1);
+    if (uploaded.code === 3) await finish('stopped by a guard', 3);
   }
   if (uploaded.code !== 0) {
     status.failed.push({ code, reason: `upload failed twice${uploaded.timedOut ? ' (time limit)' : ''}`, at: new Date().toISOString() });

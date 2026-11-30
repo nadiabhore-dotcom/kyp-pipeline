@@ -1,7 +1,7 @@
 // Fetch one state's panchayat finance records from eGramSwaraj into files.
 //
 //   node --env-file=.env src/run.mjs --state 10 [--years 2020-2025] [--plan-years 2020-2025]
-//        [--districts 188,189] [--max-panchayats 50] [--concurrency 16] [--out out] [--skip-details]
+//        [--districts 188,189] [--max-panchayats 50] [--concurrency 16] [--out out] [--skip-details] [--skip-payments]
 //
 // --years and --plan-years are starting years (2024 means 2024-2025).
 // Per body: its works, approvals and progress from the public web service
@@ -48,6 +48,8 @@ async function storedCopy(rel) {
   } catch { return null; } // no remote copy reachable: fetch as if new
 }
 const SKIP_DETAILS = args.includes('--skip-details');
+// --skip-payments: works only, no payment rows (a later run without it fetches them)
+const SKIP_PAYMENTS = args.includes('--skip-payments');
 const MAX_GPS = Number(opt('max-panchayats', 0)) || Infinity;
 const FULL = args.includes('--full');
 const REFRESH_DAYS = Number(opt('refresh-days', 30));
@@ -145,7 +147,7 @@ console.log(`bodies: ${count('GRAM_PANCHAYAT')} panchayats, ${count('PANCHAYAT_S
 
 // 3. Each body: works, payments, voucher details
 const totals = (tier) => (manifest.totals[tier] ??= {
-  bodies: 0, moneyMoved: 0, pagesFetched: 0, works: 0, worksFetched: 0, worksReused: 0, worksFailed: 0, worksListed: 0,
+  bodies: 0, moneyMoved: 0, pagesFetched: 0, paymentsSkipped: 0, works: 0, worksFetched: 0, worksReused: 0, worksFailed: 0, worksListed: 0,
   listsFetched: 0, listsReused: 0, listsFailed: 0, detailsFailed: 0,
   worksWithPayments: 0, vouchers: 0, withDetails: 0, detailsReused: 0, lines: 0,
 });
@@ -158,7 +160,7 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
   const prev = stored?.format === FORMAT || stored?.format === 3 ? stored : null;
   const prevVouchers = prev?.vouchers ?? {};
   // Counted here and added to the run's totals only once the file is saved
-  const c = { moneyMoved: 0, pagesFetched: 0, listsFetched: 0, listsReused: 0, listsFailed: 0, worksFetched: 0, worksReused: 0, worksFailed: 0, worksListed: 0, detailsReused: 0, detailsFailed: 0 };
+  const c = { moneyMoved: 0, pagesFetched: 0, paymentsSkipped: 0, listsFetched: 0, listsReused: 0, listsFailed: 0, worksFetched: 0, worksReused: 0, worksFailed: 0, worksListed: 0, detailsReused: 0, detailsFailed: 0 };
   const moneyNow = money.get(`${tier}:${unit}`) ?? null;
   const moneyMoved = FULL || !sameMoney(moneyNow, prev?.money);
   if (moneyMoved) c.moneyMoved++;
@@ -175,10 +177,11 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
   const keepOld = new Set(); // plan years whose stored works are kept as they are
   for (const planYear of years) {
     const old = prev?.wsYears?.[planYear];
-    if (!FULL && old && !recent(planYear) && !moneyMoved && !due(old.retrievedAt, `${unit}:${planYear}`)) { wsYears[planYear] = old; keepOld.add(planYear); c.listsReused++; continue; }
+    if (!FULL && old && !(old.paymentsPending && !SKIP_PAYMENTS) && !recent(planYear) && !moneyMoved && !due(old.retrievedAt, `${unit}:${planYear}`)) { wsYears[planYear] = old; keepOld.add(planYear); c.listsReused++; continue; }
     try {
       fetched[planYear] = await bodyYear(STATE, planYear.slice(0, 4), unit);
-      wsYears[planYear] = { retrievedAt: new Date().toISOString(), works: fetched[planYear].activities.length };
+      // A year read with --skip-payments is read again by the next run that fetches payments
+      wsYears[planYear] = { retrievedAt: new Date().toISOString(), works: fetched[planYear].activities.length, ...(SKIP_PAYMENTS ? { paymentsPending: true } : {}) };
       c.listsFetched++;
     } catch {
       c.listsFailed++;
@@ -224,7 +227,8 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
     if (isStarted(status)) {
       const changed = status.toUpperCase() !== oldStatus.toUpperCase();
       const fetchIt = FULL || !old?.expenditure || changed || due(old.paymentsAt ?? old.retrievedAt, code) || (moneyMoved && (ACTIVE.test(status) || recent(planYear)));
-      if (fetchIt) {
+      if (fetchIt && SKIP_PAYMENTS) { expenditure = old?.expenditure ?? null; c.paymentsSkipped++; }
+      else if (fetchIt) {
         try { expenditure = await payments(STATE, code, planYear, unit, section.outputTypCd); c.worksFetched++; } catch { expenditure = null; }
         if (!expenditure) { c.worksFailed++; expenditure = old?.expenditure ?? null; }
       } else { expenditure = old.expenditure; c.worksReused++; }
@@ -282,7 +286,7 @@ manifest.retries = stats.retries;
 await writeJson(OUT, `${STATE}/manifest.json`, manifest);
 console.log(`done: ${manifest.failed.length} failed, ${stats.requests} requests, ${stats.retries} retries`);
 for (const [tier, t] of Object.entries(manifest.totals)) {
-  console.log(`  ${tier}: ${t.bodies} bodies (${t.moneyMoved} with money moved), ${t.works} works (${t.worksFetched} payments fetched, ${t.worksReused} reused, ${t.worksListed} not started, ${t.pagesFetched} pages for unknown codes, ${t.worksFailed} failed; ${t.worksWithPayments} with payments), body-years ${t.listsFetched} fetched, ${t.listsReused} reused, ${t.listsFailed} failed`);
+  console.log(`  ${tier}: ${t.bodies} bodies (${t.moneyMoved} with money moved), ${t.works} works (${t.worksFetched} payments fetched, ${t.worksReused} reused, ${t.worksListed} not started, ${t.paymentsSkipped} payments left for later, ${t.pagesFetched} pages for unknown codes, ${t.worksFailed} failed; ${t.worksWithPayments} with payments), body-years ${t.listsFetched} fetched, ${t.listsReused} reused, ${t.listsFailed} failed`);
   console.log(`  ${''.padEnd(tier.length)}  ${t.vouchers} vouchers, ${t.withDetails} with details (${t.detailsReused} reused, ${t.detailsFailed} failed), ${t.lines} lines`);
 }
 // Exit as soon as the output is flushed: idle keep-alive connections and
