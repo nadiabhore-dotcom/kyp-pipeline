@@ -19,7 +19,7 @@
 //   monthly; new works are always fetched; voucher details are never
 //   fetched twice.
 import { districts, fundFlows, voucherDetail } from './sources.mjs';
-import { gpPlans, upperPlans, activityCodes, work, vouchersOf } from './works.mjs';
+import { gpPlans, upperPlans, planList, work, vouchersOf } from './works.mjs';
 import { setConcurrency, stats, fy } from './portal.mjs';
 import { keepVoucherDetail, SEALED_LINE_FIELDS } from './fields.mjs';
 import { readJsonGz, writeJsonGz, writeJson } from './store.mjs';
@@ -144,7 +144,7 @@ console.log(`bodies: ${count('GRAM_PANCHAYAT')} panchayats, ${count('PANCHAYAT_S
 
 // 3. Each body: works, payments, voucher details
 const totals = (tier) => (manifest.totals[tier] ??= {
-  bodies: 0, moneyMoved: 0, works: 0, worksFetched: 0, worksReused: 0, worksFailed: 0,
+  bodies: 0, moneyMoved: 0, works: 0, worksFetched: 0, worksReused: 0, worksFailed: 0, worksListed: 0,
   listsFetched: 0, listsReused: 0, listsFailed: 0, detailsFailed: 0,
   worksWithPayments: 0, vouchers: 0, withDetails: 0, detailsReused: 0, lines: 0,
 });
@@ -156,7 +156,7 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
   const prev = stored?.format === FORMAT ? stored : null;
   const prevVouchers = prev?.vouchers ?? {};
   // Counted here and added to the run's totals only once the file is saved
-  const c = { moneyMoved: 0, listsFetched: 0, listsReused: 0, listsFailed: 0, worksFetched: 0, worksReused: 0, worksFailed: 0, detailsReused: 0, detailsFailed: 0 };
+  const c = { moneyMoved: 0, listsFetched: 0, listsReused: 0, listsFailed: 0, worksFetched: 0, worksReused: 0, worksFailed: 0, worksListed: 0, detailsReused: 0, detailsFailed: 0 };
   const moneyNow = money.get(`${tier}:${unit}`) ?? null;
   const moneyMoved = FULL || !sameMoney(moneyNow, prev?.money);
   if (moneyMoved) c.moneyMoved++;
@@ -164,16 +164,22 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
 
   // Plan lists: this plan year and last every run, older ones when due. A
   // list that fails keeps its earlier copy; with none, that plan is skipped.
+  // Older plan years also get the portal's status lists, so never-started
+  // works there need no page of their own (recent years keep every page, so
+  // planned works keep their cost).
   const planLists = {};
   const codes = new Map(); // activity code -> earliest plan listing it
+  const listInfo = new Map(); // activity code -> { started: status | null, name } from an older plan's lists
   for (const plan of plans) {
     const old = prev?.planLists?.[plan.planCode];
-    if (!FULL && old && !recent(plan.planYear) && !due(old.retrievedAt, plan.planCode)) {
+    const withStatus = !recent(plan.planYear);
+    if (!FULL && old && !recent(plan.planYear) && !due(old.retrievedAt, plan.planCode) && (!withStatus || old.started)) {
       planLists[plan.planCode] = old;
       c.listsReused++;
     } else {
       try {
-        planLists[plan.planCode] = { planYear: plan.planYear, codes: await activityCodes(plan.planCode), retrievedAt: new Date().toISOString() };
+        const l = await planList(plan.planCode, withStatus);
+        planLists[plan.planCode] = { planYear: plan.planYear, codes: l.codes, started: l.started, names: withStatus ? l.names : undefined, retrievedAt: new Date().toISOString() };
         c.listsFetched++;
       } catch {
         c.listsFailed++;
@@ -181,9 +187,11 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
         planLists[plan.planCode] = old;
       }
     }
-    for (const code of planLists[plan.planCode].codes) {
+    const list = planLists[plan.planCode];
+    for (const code of list.codes) {
       const cur = codes.get(code);
       if (!cur || plan.planYear < cur.planYear) codes.set(code, plan);
+      if (list.started) listInfo.set(code, { started: list.started[code] ?? null, name: list.names?.[code] ?? null });
     }
   }
   const works = {};
@@ -191,7 +199,18 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
   await Promise.all([...codes].map(async ([code, plan]) => {
     const old = prev?.works?.[code];
     const oldStatus = String(old?.section?.activityStts ?? '').trim();
-    const fetchIt = FULL || !old || due(old.retrievedAt, code) || (moneyMoved && (ACTIVE.test(oldStatus) || recent(plan.planYear)));
+    const info = recent(plan.planYear) ? null : listInfo.get(code);
+    // Never started, by the portal's own status lists: record it from the list
+    // instead of fetching its page; a work that starts later shows up in a
+    // status list and is fetched then. A full page already held is kept.
+    if (!FULL && info && !info.started && (!old || old.listedOnly || /^ACTIVITY APPROVED$/i.test(oldStatus))) {
+      works[code] = old ?? { plan: { planCode: plan.planCode, planYear: plan.planYear }, retrievedAt: new Date().toISOString(), listedOnly: true, section: { activityStts: 'ACTIVITY APPROVED', activityName: info.name } };
+      old ? c.worksReused++ : c.worksListed++;
+      return;
+    }
+    // A work the status lists now show as started, while the stored copy says otherwise, is fetched
+    const startedSince = !!(info?.started && (old?.listedOnly || /^ACTIVITY APPROVED$/i.test(oldStatus)));
+    const fetchIt = FULL || !old || startedSince || due(old.retrievedAt, code) || (moneyMoved && (ACTIVE.test(oldStatus) || recent(plan.planYear)));
     let w = null;
     if (fetchIt) {
       try { w = await work(STATE, code, plan.planYear, unit); } catch { w = null; }
@@ -261,7 +280,7 @@ manifest.retries = stats.retries;
 await writeJson(OUT, `${STATE}/manifest.json`, manifest);
 console.log(`done: ${manifest.failed.length} failed, ${stats.requests} requests, ${stats.retries} retries`);
 for (const [tier, t] of Object.entries(manifest.totals)) {
-  console.log(`  ${tier}: ${t.bodies} bodies (${t.moneyMoved} with money moved), ${t.works} works (${t.worksFetched} fetched, ${t.worksReused} reused, ${t.worksFailed} failed; ${t.worksWithPayments} with payments), plan lists ${t.listsFetched} fetched, ${t.listsReused} reused, ${t.listsFailed} failed`);
+  console.log(`  ${tier}: ${t.bodies} bodies (${t.moneyMoved} with money moved), ${t.works} works (${t.worksFetched} fetched, ${t.worksReused} reused, ${t.worksListed} recorded from status lists, ${t.worksFailed} failed; ${t.worksWithPayments} with payments), plan lists ${t.listsFetched} fetched, ${t.listsReused} reused, ${t.listsFailed} failed`);
   console.log(`  ${''.padEnd(tier.length)}  ${t.vouchers} vouchers, ${t.withDetails} with details (${t.detailsReused} reused, ${t.detailsFailed} failed), ${t.lines} lines`);
 }
 // Exit as soon as the output is flushed: idle keep-alive connections and

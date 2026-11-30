@@ -29,6 +29,36 @@ export async function activityCodes(planCode) {
 }
 
 /**
+ * The plan's works list can be filtered by status (codes from the portal's own
+ * planWiseActivitiesDetails page, checked against stored work pages: each list
+ * returned exactly the works with that status; 173 and 179 were found by
+ * probing plans holding an ACQUISITION and a WORK SUSPENDED work). Works in none
+ * of these lists have not started.
+ */
+export const STARTED_LISTS = { 173: 'ACQUISITION', 174: 'UNDER APPROVAL', 176: 'WORK ONGOING', 178: 'WORK COMPLETED', 179: 'WORK SUSPENDED', 180: 'WORK ABANDONED' };
+
+const parseEntry = (e) => {
+  const m = String(e).match(/^([\s\S]*)\((\d+)\)\s*$/);
+  return m ? { code: m[2], name: m[1].trim() } : null;
+};
+
+/**
+ * A plan's works: every code, each one's name from the list, and, with
+ * withStatus, which ones have started and in what status. Seven requests with
+ * status, one without.
+ */
+export async function planList(planCode, withStatus) {
+  const all = ((await getJson(`/getActivityList.do?planCd=${planCode}&activityStts=0`)) ?? []).map(parseEntry).filter(Boolean);
+  const out = { codes: all.map((a) => a.code), names: Object.fromEntries(all.map((a) => [a.code, a.name])), started: null };
+  if (!withStatus) return out;
+  out.started = {};
+  for (const [stts, label] of Object.entries(STARTED_LISTS)) {
+    for (const a of ((await getJson(`/getActivityList.do?planCd=${planCode}&activityStts=${stts}`)) ?? []).map(parseEntry).filter(Boolean)) out.started[a.code] = label;
+  }
+  return out;
+}
+
+/**
  * One work, raw: its page, approval and progress where they exist, and its
  * payment rows. Payment rows carry v_id and finyear, the keys for voucher details.
  */
