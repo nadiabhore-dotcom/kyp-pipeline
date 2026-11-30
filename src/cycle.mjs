@@ -3,7 +3,7 @@
 //
 //   node src/cycle.mjs --state 10 --districts 188,189|all [--years 2020-2026]
 //        [--plan-years 2020-2026] [--prefix staging/] [--min-free-gb 10] [--fetch-only] [--out out]
-//        [--full] [--skip-payments] [--skip-details] [--refresh-days 30] [--fetch-timeout-min 120] [--upload-timeout-min 30]
+//        [--full] [--skip-payments] [--skip-details] [--drop-local] [--refresh-days 30] [--fetch-timeout-min 120] [--upload-timeout-min 30]
 //
 // --fetch-only fetches and keeps files locally without uploading (the dry run).
 //
@@ -18,7 +18,7 @@
 // minutes and at every step, so its state can be read without logging in.
 // Output is codes and counts only, so the status file is too.
 import { spawn } from 'node:child_process';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, rmSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { districts as listDistricts } from './sources.mjs';
@@ -35,6 +35,9 @@ const FETCH_ONLY = args.includes('--fetch-only');
 const FETCH_TIMEOUT_MS = Number(opt('fetch-timeout-min', 120)) * 60e3;
 const UPLOAD_TIMEOUT_MS = Number(opt('upload-timeout-min', 30)) * 60e3;
 const PREFIX = opt('prefix', '');
+// --drop-local: once a district is uploaded, delete its local files; later
+// runs read them back from R2 (--remote-cache), so the disk holds one district at a time
+const DROP_LOCAL = args.includes('--drop-local');
 const passthrough = [
   ...['years', 'plan-years', 'concurrency', 'tiers', 'max-panchayats', 'refresh-days'].flatMap((n) => (opt(n) ? [`--${n}`, opt(n)] : [])),
   ...['--full', '--skip-payments', '--skip-details'].filter((f) => args.includes(f)),
@@ -136,6 +139,12 @@ for (const [i, code] of codes.entries()) {
     status.failed.push({ code, reason: `upload failed twice${uploaded.timedOut ? ' (time limit)' : ''}`, at: new Date().toISOString() });
     console.log(`  district ${code}: upload failed twice; moving on (its files stay local and go up next time)`);
     continue;
+  }
+  if (DROP_LOCAL) {
+    try {
+      const m = JSON.parse(readFileSync(join(OUT, STATE, 'manifest.json'), 'utf8'));
+      for (const rel of Object.keys(m.files ?? {})) rmSync(join(OUT, STATE, rel), { force: true });
+    } catch (err) { console.log(`  could not drop local files of district ${code}: ${String(err.message).slice(0, 120)}`); }
   }
   status.done.push({ code, at: new Date().toISOString() });
 }

@@ -4,6 +4,8 @@
 // LGD code), a block panchayat (block code) or a district panchayat (district
 // code). Checked against the per-work pages on 10,062 works in Bihar and
 // Kerala: same works, status, output type, cost and funding on every one.
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { getJson } from './portal.mjs';
 import { CODES } from './ws-codes.mjs';
 
@@ -37,4 +39,39 @@ export function sectionFrom(x) {
     activityCd: x.activityCd, activityName: x.activityName, activityDesc: x.activityDesc, activityStts: status,
     focusArea, totalCost: x.totalCost, fundAllocation: funds, outputTypCd: x.outputTyp, fromWebService: true,
   };
+}
+
+/**
+ * Learns code names from a work read both ways, so the next work with the
+ * same code needs no page. Funding lines are paired only when their amounts
+ * tell them apart.
+ */
+export function learn(x, section) {
+  let learnt = 0;
+  const put = (table, code, name) => {
+    if (code == null || !name || CODES[table][String(code)]) return;
+    CODES[table][String(code)] = String(name).trim();
+    learnt++;
+  };
+  put('status', x.activityStts, section.activityStts && String(section.activityStts).trim().toUpperCase());
+  put('focusArea', x.focusArea, section.focusArea);
+  const a = [...(x.fundList ?? [])].sort((p, q) => q.amountTotal - p.amountTotal);
+  const b = [...(section.fundAllocation ?? [])].sort((p, q) => q.amountTotal - p.amountTotal);
+  const distinct = new Set(a.map((f) => Number(f.amountTotal))).size === a.length;
+  if (a.length && a.length === b.length && distinct && a.every((f, i) => Number(f.amountTotal) === Number(b[i].amountTotal))) {
+    a.forEach((f, i) => { put('scheme', f.schemeCode, b[i].schemeCode); put('component', f.componentCode, b[i].componentCode); });
+  }
+  return learnt;
+}
+
+/** Codes learnt on earlier runs on this machine (kept beside the output). */
+export function loadLearnt(path) {
+  try {
+    const saved = JSON.parse(readFileSync(path, 'utf8'));
+    for (const t of Object.keys(CODES)) for (const [k, v] of Object.entries(saved[t] ?? {})) CODES[t][k] ??= v;
+  } catch { /* none yet */ }
+}
+export function saveLearnt(path) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(CODES));
 }

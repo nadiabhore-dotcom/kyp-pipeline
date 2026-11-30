@@ -20,7 +20,8 @@
 //   fetched twice.
 import { districts, fundFlows, voucherDetail } from './sources.mjs';
 import { gpPlans, upperPlans, payments, isStarted, vouchersOf } from './works.mjs';
-import { bodyYear, sectionFrom } from './webservice.mjs';
+import { bodyYear, sectionFrom, learn, loadLearnt, saveLearnt } from './webservice.mjs';
+import { join } from 'node:path';
 import { setConcurrency, stats, fy, getJson } from './portal.mjs';
 import { keepVoucherDetail, SEALED_LINE_FIELDS } from './fields.mjs';
 import { readJsonGz, writeJsonGz, writeJson } from './store.mjs';
@@ -145,6 +146,10 @@ for (const { key, tier, level, dir } of UPPER) {
 const count = (t) => bodies.filter((b) => b.tier === t).length;
 console.log(`bodies: ${count('GRAM_PANCHAYAT')} panchayats, ${count('PANCHAYAT_SAMITI')} samitis, ${count('ZILA_PARISHAD')} zila parishads (plan years ${PLAN_YEARS.map(fy).join(', ')})`);
 
+// Code names learnt on earlier runs here, so each new code costs one page once
+const LEARNT = join(OUT, 'learnt-codes.json');
+loadLearnt(LEARNT);
+
 // 3. Each body: works, payments, voucher details
 const totals = (tier) => (manifest.totals[tier] ??= {
   bodies: 0, moneyMoved: 0, pagesFetched: 0, paymentsSkipped: 0, works: 0, worksFetched: 0, worksReused: 0, worksFailed: 0, worksListed: 0,
@@ -213,15 +218,19 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
       jobs.push({ code, planYear, x, approval: approvals.get(code) ?? null, progress: progress.get(code) ?? null });
     }
   }
-  await Promise.all(jobs.map(async ({ code, planYear, x, approval, progress }) => {
+  // A code with no known name: that work's page names it, and the name is
+  // learnt, so one page usually covers every later work with the same code.
+  // Done one at a time, before the parallel part, so learning can take effect.
+  for (const j of jobs) {
+    if (sectionFrom(j.x)) continue;
+    try { j.page = await getJson(`/activitySectionData.do?activityCd=${j.code}`); c.pagesFetched++; } catch { j.page = null; }
+    if (j.page) learn(j.x, j.page);
+  }
+  await Promise.all(jobs.map(async ({ code, planYear, x, approval, progress, page }) => {
     const old = prev?.works?.[code];
     const oldStatus = String(old?.section?.activityStts ?? '').trim();
-    let section = sectionFrom(x);
-    if (!section) {
-      // A code with no known name: this one work's page names it
-      try { section = await getJson(`/activitySectionData.do?activityCd=${code}`); c.pagesFetched++; } catch { section = null; }
-      if (!section) { c.worksFailed++; if (old) works[code] = old; else delete works[code]; return; }
-    }
+    const section = sectionFrom(x) ?? page ?? null;
+    if (!section) { c.worksFailed++; if (old) works[code] = old; else delete works[code]; return; }
     const status = String(section.activityStts ?? '').trim();
     let expenditure = null;
     if (isStarted(status)) {
@@ -280,6 +289,7 @@ await Promise.all(Array.from({ length: 25 }, async () => {
   }
 }));
 
+saveLearnt(LEARNT);
 manifest.finishedAt = new Date().toISOString();
 manifest.requests = stats.requests;
 manifest.retries = stats.retries;
