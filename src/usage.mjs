@@ -10,12 +10,14 @@
 //   whole million.
 // The owner's limit is Rs 500 a month. The default budget of $3 leaves room for
 // 18% GST and the rupee falling as far as Rs 140 to the dollar.
-// Class A gets its own ceiling inside the free million, because the first
-// billed million alone ($4.50) would nearly use up the whole limit.
+// Class A gets its own ceiling at the free million, because the first billed
+// million alone ($4.50, about Rs 470 with GST) would nearly use up the whole
+// limit. Raised from 900,000 to the full free million on 1 December 2026 for
+// the national fill; R2_CLASS_A_MAX can lower it, never raise it past free.
 export const PRICES = { storagePerGB: 0.015, classAPerM: 4.5, classBPerM: 0.36, freeGB: 10, freeA: 1e6, freeB: 10e6 };
 export const BUDGET = {
   usdPerMonth: Number(process.env.R2_BUDGET_USD ?? 3),
-  classAMax: 900_000,
+  classAMax: Math.min(Number(process.env.R2_CLASS_A_MAX ?? PRICES.freeA), PRICES.freeA),
 };
 
 /** The month's bill in dollars for a given usage, with R2's rounding. */
@@ -111,6 +113,7 @@ export function assertWithinBudget(used, planned = {}) {
   // Fail closed: a figure that isn't a number (NaN slips past every comparison) stops the run
   for (const [k, v] of Object.entries(after)) if (!Number.isFinite(v) || v < 0) throw new Error(`stopped: usage figure ${k} is not a valid number`);
   if (!Number.isFinite(BUDGET.usdPerMonth) || BUDGET.usdPerMonth < 0) throw new Error('stopped: R2_BUDGET_USD is not a valid number');
+  if (!Number.isFinite(BUDGET.classAMax) || BUDGET.classAMax < 0) throw new Error('stopped: R2_CLASS_A_MAX is not a valid number');
   if (after.classA > BUDGET.classAMax) throw new Error(`stopped: ${after.classA} Class A operations this month would pass the ceiling of ${BUDGET.classAMax}`);
   const cost = monthlyCost(after);
   if (cost.total > BUDGET.usdPerMonth) throw new Error(`stopped: this month's R2 bill would reach $${cost.total.toFixed(2)}, over the $${BUDGET.usdPerMonth} budget`);

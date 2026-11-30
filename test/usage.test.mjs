@@ -27,8 +27,8 @@ test('all of India raw (about 40 GB) fits the budget', () => {
 
 test('the first billed million of writes is refused, even with storage free', () => {
   assert.equal(allowed({ storageBytes: 1e9, classA: 1e6 + 1 }), false);
-  assert.equal(allowed({ storageBytes: 1e9, classA: 900_001 }), false); // the ceiling sits inside the free million
-  assert.equal(allowed({ storageBytes: 1e9, classA: 900_000 }), true);
+  assert.equal(allowed({ storageBytes: 1e9, classA: 1_000_001 }), false); // the ceiling is the free million
+  assert.equal(allowed({ storageBytes: 1e9, classA: 1_000_000 }), true);
 });
 
 test('storage alone is refused once the bill would pass $3', () => {
@@ -42,5 +42,14 @@ test('a figure that is not a number stops the run instead of passing', () => {
 });
 
 test('planned work counts toward the bill before it runs', () => {
-  assert.throws(() => assertWithinBudget({ storageBytes: 0, classA: 899_000, classB: 0 }, { classA: 2000 }), /ceiling/);
+  assert.throws(() => assertWithinBudget({ storageBytes: 0, classA: 999_000, classB: 0 }, { classA: 2000 }), /ceiling/);
+});
+
+test('a bad Class A ceiling stops uploads instead of switching the check off', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const run = (value) => execFileSync(process.execPath, ['--input-type=module', '-e',
+    "import { assertWithinBudget } from './src/usage.mjs'; try { assertWithinBudget({ storageBytes: 0, classA: 1, classB: 0 }); console.log('ran'); } catch (e) { console.log(e.message); }"],
+    { env: { ...process.env, R2_CLASS_A_MAX: value }, encoding: 'utf8' }).trim();
+  assert.match(run('abc'), /R2_CLASS_A_MAX is not a valid number/);
+  assert.equal(run('5000000'), 'ran'); // can't be raised past the free million, but works
 });
