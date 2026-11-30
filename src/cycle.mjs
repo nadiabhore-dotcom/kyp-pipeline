@@ -10,7 +10,8 @@
 // Exit codes: 0 finished, 1 finished with failures, 3 stopped by a guard.
 //
 // How it heals itself:
-// - a guard's refusal (budget, upload cap, disk floor) stops the cycle: that is protection;
+// - a guard's refusal (budget, upload cap) stops the cycle: that is protection;
+// - below the disk floor it waits up to an hour for space, then stops;
 // - a district whose fetch fails or runs past its time limit is recorded and skipped;
 // - a failed upload is retried once after a pause, then recorded and skipped.
 // How it reports: with R2 settings present, it writes <prefix>status/<state>.json
@@ -164,10 +165,20 @@ async function settle() {
 
 for (const [i, code] of codes.entries()) {
   if (finishedBefore.has(code)) continue;
-  try { assertFreeSpace(freeBytes(OUT), MIN_FREE_GB); } catch (err) {
-    console.log(String(err.message));
-    await settle();
-    await finish('stopped by the disk guard', 3);
+  // Low disk can be brief (other apps' caches come and go): wait for space,
+  // checking every 5 minutes for up to an hour, before stopping
+  for (let wait = 0; ; wait++) {
+    try { assertFreeSpace(freeBytes(OUT), MIN_FREE_GB); break; } catch (err) {
+      if (wait >= 12) {
+        console.log(String(err.message));
+        await settle();
+        await finish('stopped by the disk guard', 3);
+      }
+      if (wait === 0) console.log(`${String(err.message)}; waiting for space (checking every 5 minutes, up to an hour)`);
+      status.current = { code, step: 'waiting for disk space', since: new Date().toISOString() };
+      await report();
+      await sleep(5 * 60e3);
+    }
   }
   console.log(`\n[${i + 1}/${codes.length}] district ${code}`);
   status.current = { code, step: 'fetch', since: new Date().toISOString() };
