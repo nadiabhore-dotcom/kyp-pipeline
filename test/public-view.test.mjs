@@ -15,10 +15,10 @@ const voucher = {
   },
 };
 
-test('individual payees are counted but never named; organisations are named', () => {
+test('every payee is named and marked as a person or a firm', () => {
   const v = voucherView('2024-2025|1', voucher);
   assert.equal(v.lines[0].payeeType, 'INDIVIDUAL');
-  assert.equal(v.lines[0].payeeName, null);
+  assert.equal(v.lines[0].payeeName, 'Ramesh Kumar');
   assert.equal(v.lines[1].payeeName, 'Shiv Bricks Udyog');
   assert.equal(v.reconciled, true);
   assert.equal(v.date, '2024-06-18');
@@ -27,7 +27,7 @@ test('individual payees are counted but never named; organisations are named', (
 
 test('bank accounts, phones and the sealed block never reach the public view', () => {
   const out = JSON.stringify(bodyView({ body: { name: 'X' }, works: {}, vouchers: { k: voucher } }));
-  for (const banned of ['account_no', 'telephone', 'sealed', '"123"', '"999"', 'Ramesh']) assert.ok(!out.includes(banned), banned);
+  for (const banned of ['account_no', 'telephone', 'sealed', '"123"', '"999"']) assert.ok(!out.includes(banned), banned);
 });
 
 test('names in scripts the rule does not know are treated as individuals', () => {

@@ -1,9 +1,11 @@
 // What the public website may show, and nothing more. Both the pipeline (for
 // the summary files) and the website (for each body's page) use this module,
 // so the rules live in one place:
-// - payees that are firms, departments or other bodies are named; anyone else
-//   is an individual, counted but never named (names in scripts the rule does
-//   not know are treated as individuals, so the default is to hide);
+// - every payee is named as eGramSwaraj publishes it, and marked as a firm or
+//   body (ORGANISATION) or a person (INDIVIDUAL; names in scripts the rule does
+//   not know count as individuals). Payee names are for a body's payment pages
+//   only: the website keeps them out of its search and out of search engines
+//   (decided 1 December 2026, replacing the earlier rule of hiding individuals);
 // - officials who prepared and approved a payment (Maker and Checker) are
 //   shown by name and role, as eGramSwaraj shows them;
 // - bank account numbers and officials' phone numbers stay sealed and are
@@ -106,7 +108,7 @@ export function workView(code, w) {
   };
 }
 
-/** A voucher as the public sees it: individuals counted but not named. */
+/** A voucher as the public sees it. Payee names are for payment pages only, never for search. */
 export function voucherView(key, v) {
   const d = v.details;
   if (!d) return { key, financialYear: v.finyear, works: v.viaWorks ?? [], details: false };
@@ -122,7 +124,7 @@ export function voucherView(key, v) {
       const org = isOrganisation(payee);
       return {
         amount: num(p.amount), kind: p.paymentmode === 'R' ? 'DEDUCTION' : 'PAYMENT', counted: counted.set.has(n),
-        payeeType: org ? 'ORGANISATION' : 'INDIVIDUAL', payeeName: org ? payee : null,
+        payeeType: org ? 'ORGANISATION' : 'INDIVIDUAL', payeeName: payee || null,
         preparedBy: cleanName(p.maker_name) || null, preparedByRole: cleanName(p.maker_designation) || null,
         approvedBy: cleanName(p.checker_name) || null, approvedByRole: cleanName(p.checker_designation) || null,
         paymentMode: p.paymentmode ?? null, status: p.pfms_payment_status ?? null,
