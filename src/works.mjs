@@ -83,8 +83,13 @@ export const isStarted = (status) => STARTED.test(String(status ?? '').trim());
 export async function payments(state, code, planYear, unitCode, outputTypCd) {
   const base = `/expenditureDetails.do?activityCd=${code}&planYr=${planYear.slice(0, 4)}&stateCd=${state}&plnUntCd=${unitCode}`;
   const probe = (await getJson(`${base}&outputType=0`)) ?? [];
-  const typed = probe.length && outputTypCd != null ? (await getJson(`${base}&outputType=${outputTypCd}`, 'planWiseActivitiesDetails.do', 120000)) ?? [] : [];
-  return { probe, typed };
+  if (!probe.length || outputTypCd == null) return { probe, typed: [] };
+  // Some works answer the typed query with an HTML page: keep the probe's rows then
+  try {
+    return { probe, typed: (await getJson(`${base}&outputType=${outputTypCd}`, 'planWiseActivitiesDetails.do', 120000)) ?? [] };
+  } catch (err) {
+    return { probe, typed: [], typedError: String(err.message).slice(0, 120) };
+  }
 }
 
 /** Distinct vouchers named in a work's payment rows. */

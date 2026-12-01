@@ -78,3 +78,30 @@ export function saveLearnt(path) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, JSON.stringify(CODES));
 }
+
+/** Which codes of a record have no known name, e.g. ['status:185']. */
+export function unknownCodes(x) {
+  const out = [];
+  if (!CODES.status[String(x.activityStts)]) out.push(`status:${x.activityStts}`);
+  if (x.focusArea != null && !CODES.focusArea[String(x.focusArea)]) out.push(`focusArea:${x.focusArea}`);
+  for (const f of x.fundList ?? []) {
+    if (!CODES.scheme[String(f.schemeCode)]) out.push(`scheme:${f.schemeCode}`);
+    if (!CODES.component[String(f.componentCode)]) out.push(`component:${f.componentCode}`);
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * The work page fields when its page can't be had (the portal answers some
+ * works, such as status 185 in Madhya Pradesh, with an HTML page): known
+ * names as usual, unknown ones as "CODE <n>", listed in codesUnresolved.
+ */
+export function fallbackSection(x) {
+  const name = (table, code) => code == null ? null : CODES[table][String(code)] ?? `CODE ${code}`;
+  return {
+    activityCd: x.activityCd, activityName: x.activityName, activityDesc: x.activityDesc, activityStts: name('status', x.activityStts),
+    focusArea: name('focusArea', x.focusArea), totalCost: x.totalCost,
+    fundAllocation: (x.fundList ?? []).map((f) => ({ schemeCode: name('scheme', f.schemeCode), componentCode: name('component', f.componentCode), amountTotal: f.amountTotal })),
+    outputTypCd: x.outputTyp, fromWebService: true, codesUnresolved: unknownCodes(x),
+  };
+}

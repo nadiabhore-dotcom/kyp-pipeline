@@ -20,7 +20,7 @@
 //   fetched twice.
 import { districts, fundFlows, voucherDetail } from './sources.mjs';
 import { gpPlans, upperPlans, payments, isStarted, vouchersOf } from './works.mjs';
-import { bodyYear, sectionFrom, learn, loadLearnt, saveLearnt } from './webservice.mjs';
+import { bodyYear, sectionFrom, learn, loadLearnt, saveLearnt, unknownCodes, fallbackSection } from './webservice.mjs';
 import { join } from 'node:path';
 import { setConcurrency, stats, fy, getJson } from './portal.mjs';
 import { keepVoucherDetail, SEALED_LINE_FIELDS } from './fields.mjs';
@@ -157,7 +157,7 @@ loadLearnt(LEARNT);
 
 // 3. Each body: works, payments, voucher details
 const totals = (tier) => (manifest.totals[tier] ??= {
-  bodies: 0, moneyMoved: 0, pagesFetched: 0, paymentsSkipped: 0, works: 0, worksFetched: 0, worksReused: 0, worksFailed: 0, worksListed: 0,
+  bodies: 0, moneyMoved: 0, pagesFetched: 0, codesUnresolved: 0, paymentsSkipped: 0, works: 0, worksFetched: 0, worksReused: 0, worksFailed: 0, worksListed: 0,
   listsFetched: 0, listsReused: 0, listsFailed: 0, detailsFailed: 0,
   worksWithPayments: 0, vouchers: 0, withDetails: 0, detailsReused: 0, lines: 0,
 });
@@ -170,7 +170,7 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
   const prev = stored?.format === FORMAT || stored?.format === 3 ? stored : null;
   const prevVouchers = prev?.vouchers ?? {};
   // Counted here and added to the run's totals only once the file is saved
-  const c = { moneyMoved: 0, pagesFetched: 0, paymentsSkipped: 0, listsFetched: 0, listsReused: 0, listsFailed: 0, worksFetched: 0, worksReused: 0, worksFailed: 0, worksListed: 0, detailsReused: 0, detailsFailed: 0 };
+  const c = { moneyMoved: 0, pagesFetched: 0, codesUnresolved: 0, paymentsSkipped: 0, listsFetched: 0, listsReused: 0, listsFailed: 0, worksFetched: 0, worksReused: 0, worksFailed: 0, worksListed: 0, detailsReused: 0, detailsFailed: 0 };
   const moneyNow = money.get(`${tier}:${unit}`) ?? null;
   const moneyMoved = FULL || !sameMoney(moneyNow, prev?.money);
   if (moneyMoved) c.moneyMoved++;
@@ -234,20 +234,28 @@ async function fetchBody({ tier, unit, body, plans, rel }) {
   // A code with no known name: that work's page names it, and the name is
   // learnt, so one page usually covers every later work with the same code.
   // Done one at a time, before the parallel part, so learning can take effect.
+  // A code whose page failed once is not asked for again in this body: some
+  // works (status 185 in Madhya Pradesh) only ever get an HTML page back.
+  const noPage = new Set();
   for (const j of jobs) {
     if (sectionFrom(j.x)) continue;
+    const unknown = unknownCodes(j.x);
+    if (unknown.length && unknown.every((k) => noPage.has(k))) continue;
     try { j.page = await getJson(`/activitySectionData.do?activityCd=${j.code}`); c.pagesFetched++; } catch { j.page = null; }
-    if (j.page) learn(j.x, j.page);
+    if (j.page) learn(j.x, j.page); else for (const k of unknown) noPage.add(k);
   }
   const pendingYears = new Set(); // years with works whose payments wait for a later run
   await Promise.all(jobs.map(async ({ code, planYear, x, approval, progress, page }) => {
     const old = prev?.works?.[code];
     const oldStatus = String(old?.section?.activityStts ?? '').trim();
-    const section = sectionFrom(x) ?? page ?? null;
-    if (!section) { c.worksFailed++; if (old) works[code] = old; else delete works[code]; return; }
+    // Without a page, the work is kept from the web service with its unknown codes marked
+    const section = sectionFrom(x) ?? page ?? fallbackSection(x);
+    if (section.codesUnresolved) c.codesUnresolved++;
     const status = String(section.activityStts ?? '').trim();
+    // A status with no known name may be a started one: its payments are asked for too
+    const mayBePaid = isStarted(status) || (section.codesUnresolved ?? []).some((k) => k.startsWith('status:'));
     let expenditure = null;
-    if (isStarted(status)) {
+    if (mayBePaid) {
       const changed = status.toUpperCase() !== oldStatus.toUpperCase();
       const fetchIt = FULL || !old?.expenditure || changed || due(old.paymentsAt ?? old.retrievedAt, code) || (moneyMoved && (ACTIVE.test(status) || recent(planYear)));
       const defer = SKIP_PAYMENTS || (DEFER_RARE && RARELY_PAID.test(status) && !old?.expenditure);
@@ -319,7 +327,7 @@ manifest.retries = stats.retries;
 await writeJson(OUT, `${STATE}/manifest.json`, manifest);
 console.log(`done: ${manifest.failed.length} failed, ${stats.requests} requests, ${stats.retries} retries`);
 for (const [tier, t] of Object.entries(manifest.totals)) {
-  console.log(`  ${tier}: ${t.bodies} bodies (${t.moneyMoved} with money moved), ${t.works} works (${t.worksFetched} payments fetched, ${t.worksReused} reused, ${t.worksListed} not started, ${t.paymentsSkipped} payments left for later, ${t.pagesFetched} pages for unknown codes, ${t.worksFailed} failed; ${t.worksWithPayments} with payments), body-years ${t.listsFetched} fetched, ${t.listsReused} reused, ${t.listsFailed} failed`);
+  console.log(`  ${tier}: ${t.bodies} bodies (${t.moneyMoved} with money moved), ${t.works} works (${t.worksFetched} payments fetched, ${t.worksReused} reused, ${t.worksListed} not started, ${t.paymentsSkipped} payments left for later, ${t.pagesFetched} pages for unknown codes, ${t.codesUnresolved} with codes unresolved, ${t.worksFailed} failed; ${t.worksWithPayments} with payments), body-years ${t.listsFetched} fetched, ${t.listsReused} reused, ${t.listsFailed} failed`);
   console.log(`  ${''.padEnd(tier.length)}  ${t.vouchers} vouchers, ${t.withDetails} with details (${t.detailsReused} reused, ${t.detailsFailed} failed), ${t.lines} lines`);
 }
 // Exit as soon as the output is flushed: idle keep-alive connections and
