@@ -19,7 +19,7 @@
 // minutes and at every step, so its state can be read without logging in.
 // Output is codes and counts only, so the status file is too.
 import { spawn } from 'node:child_process';
-import { mkdirSync, rmSync, readFileSync, renameSync } from 'node:fs';
+import { mkdirSync, rmSync, readFileSync, renameSync, existsSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { districts as listDistricts } from './sources.mjs';
@@ -175,8 +175,7 @@ async function settle() {
   }
 }
 
-for (const [i, code] of codes.entries()) {
-  if (finishedBefore.has(code)) continue;
+async function runDistrict(code, label) {
   // Low disk can be brief (other apps' caches come and go): wait for space,
   // checking every 5 minutes for up to an hour, before stopping
   for (let wait = 0; ; wait++) {
@@ -192,7 +191,7 @@ for (const [i, code] of codes.entries()) {
       await sleep(5 * 60e3);
     }
   }
-  console.log(`\n[${i + 1}/${codes.length}] district ${code}`);
+  console.log(`\n${label} district ${code}`);
   status.current = { code, step: 'fetch', since: new Date().toISOString() };
   await report();
 
@@ -205,16 +204,37 @@ for (const [i, code] of codes.entries()) {
     const reason = fetched.timedOut ? `fetch passed its ${FETCH_TIMEOUT_MS / 60e3}-minute limit` : `fetch failed (exit ${fetched.code})`;
     console.log(`  district ${code}: ${reason}; moving on`);
     status.failed.push({ code, reason, at: new Date().toISOString() });
-    continue;
+    return;
   }
   if (fetched.code === 1) console.log('  some bodies failed and kept their previous files');
-  if (FETCH_ONLY) { status.done.push({ code, at: new Date().toISOString() }); continue; }
+  if (FETCH_ONLY) { status.done.push({ code, at: new Date().toISOString() }); return; }
 
   // Wait for the previous district's upload, then start this one's and move on
   await settle();
+  // A fetch that died before writing its manifest (a dropped connection, say)
+  // is a failed district, never "done with some failures"
+  if (!existsSync(join(OUT, STATE, 'manifest.json'))) {
+    console.log(`  district ${code}: the fetch wrote no manifest; moving on`);
+    status.failed.push({ code, reason: 'fetch wrote no manifest', at: new Date().toISOString() });
+    return;
+  }
   renameSync(join(OUT, STATE, 'manifest.json'), join(OUT, STATE, `manifest-${code}.json`));
   status.uploading = { code, since: new Date().toISOString() };
   pending = uploadDistrict(code);
+}
+
+for (const [i, code] of codes.entries()) {
+  if (finishedBefore.has(code)) continue;
+  await runDistrict(code, `[${i + 1}/${codes.length}]`);
+}
+await settle();
+// A failed district (a dropped connection, a timeout) is tried once more at
+// the end; one that fails again stays failed and is fetched by the next pass
+const retry = status.failed.filter((f) => !/guard/i.test(f.reason)).map((f) => f.code);
+if (retry.length) {
+  console.log(`\nretrying ${retry.length} failed district(s): ${retry.join(', ')}`);
+  status.failed = status.failed.filter((f) => !retry.includes(f.code));
+  for (const code of retry) await runDistrict(code, '[retry]');
 }
 await settle();
 status.current = null;

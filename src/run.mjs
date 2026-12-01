@@ -29,6 +29,12 @@ import { ACTIVE, isDue, sameMoney as sameMoneyIn } from './refresh.mjs';
 import { r2FromEnv } from './r2.mjs';
 import { gunzipSync } from 'node:zlib';
 
+// A crash (a dropped connection while listing districts, say) exits 2, so the
+// cycle never mistakes it for exit 1, "done with some bodies failed"
+const crash = (err) => { console.error(String(err?.stack ?? err)); process.exit(2); };
+process.on('uncaughtException', crash);
+process.on('unhandledRejection', crash);
+
 const FORMAT = 4; // 4: works from the web service (wsYears); 3: one file per body under body
 const args = process.argv.slice(2);
 const opt = (name, fallback) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : fallback; };
