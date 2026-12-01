@@ -139,6 +139,10 @@ async function uploadDistrict(code) {
     console.log(`  district ${code}: upload failed twice; moving on (its files stay local and go up next time)`);
     return { code };
   }
+  // The website's summary files for this district, from the files still on disk;
+  // a failure here never costs the district (it is published again next pass)
+  const published = await step('publish.mjs', ['--state', STATE, '--out', OUT, '--manifest', manifest, ...(PREFIX ? ['--prefix', PREFIX] : [])], UPLOAD_TIMEOUT_MS);
+  if (published.code !== 0) console.log(`  district ${code}: summary files not published (exit ${published.code}); next pass publishes them`);
   if (DROP_LOCAL) {
     try {
       const m = JSON.parse(readFileSync(join(OUT, STATE, manifest), 'utf8'));
