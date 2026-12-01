@@ -65,22 +65,30 @@ const status = {
   districts: codes.length, done: [], failed: [], current: null, lastLines: [], finishedAt: null, outcome: 'running',
 };
 const finishedBefore = new Set();
-if (RESUME && r2) {
-  try {
-    const prior = JSON.parse((await r2.get(`${PREFIX}status/${STATE}.json`)).toString('utf8'));
-    const ageDays = (Date.now() - Date.parse(prior.startedAt)) / 864e5;
+// Every pass's progress is kept (status.passes, by passKey), so running one
+// pass never erases what another pass had done
+status.passes = {};
+let prior = null;
+if (r2) { try { prior = JSON.parse((await r2.get(`${PREFIX}status/${STATE}.json`)).toString('utf8')); } catch { prior = null; } }
+if (prior) {
+  status.passes = { ...(prior.passes ?? {}) };
+  // The file's top level describes the pass that last ran
+  if (prior.passKey !== undefined && !status.passes[prior.passKey]) status.passes[prior.passKey] = { startedAt: prior.startedAt, done: prior.done ?? [], outcome: prior.outcome };
+}
+if (RESUME && prior) {
+  const mine = status.passes[passKey]
     // Status files written before passKey existed (30 November 2026) count as the same pass
-    const samePass = prior.passKey === passKey || (prior.passKey === undefined && Date.parse(prior.startedAt) < Date.parse('2026-12-01T00:00:00Z'));
-    if (samePass && ageDays < 4) {
-      for (const d of prior.done ?? []) if (codes.includes(d.code)) { finishedBefore.add(d.code); status.done.push(d); }
-      status.startedAt = prior.startedAt;
-    }
-  } catch { /* no earlier status: start from the beginning */ }
+    ?? (prior.passKey === undefined && Date.parse(prior.startedAt) < Date.parse('2026-12-01T00:00:00Z') ? { startedAt: prior.startedAt, done: prior.done ?? [] } : null);
+  if (mine && (Date.now() - Date.parse(mine.startedAt)) / 864e5 < 4) {
+    for (const d of mine.done ?? []) if (codes.includes(d.code)) { finishedBefore.add(d.code); status.done.push(d); }
+    status.startedAt = mine.startedAt;
+  }
   if (finishedBefore.size) console.log(`resuming: ${finishedBefore.size} district(s) already done in this pass`);
 }
 async function report() {
   if (!r2) return;
   status.updatedAt = new Date().toISOString();
+  status.passes[passKey] = { startedAt: status.startedAt, done: status.done, outcome: status.outcome };
   try { status.freeGb = Number((freeBytes(OUT) / 1e9).toFixed(1)); } catch {}
   // Never let a status write break the cycle
   try { await r2.put(`${PREFIX}status/${STATE}.json`, Buffer.from(JSON.stringify(status)), 'application/json'); } catch {}
