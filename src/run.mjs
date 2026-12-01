@@ -331,7 +331,7 @@ manifest.finishedAt = new Date().toISOString();
 manifest.requests = stats.requests;
 manifest.retries = stats.retries;
 await writeJson(OUT, `${STATE}/manifest.json`, manifest);
-console.log(`done: ${manifest.failed.length} failed, ${stats.requests} requests, ${stats.retries} retries`);
+console.log(`done: ${manifest.failed.length} failed, ${stats.requests} requests, ${stats.retries} retries, eased off ${stats.slowdowns} time(s)`);
 for (const [tier, t] of Object.entries(manifest.totals)) {
   console.log(`  ${tier}: ${t.bodies} bodies (${t.moneyMoved} with money moved), ${t.works} works (${t.worksFetched} payments fetched, ${t.worksReused} reused, ${t.worksListed} not started, ${t.paymentsSkipped} payments left for later, ${t.pagesFetched} pages for unknown codes, ${t.codesUnresolved} with codes unresolved, ${t.worksFailed} failed; ${t.worksWithPayments} with payments), body-years ${t.listsFetched} fetched, ${t.listsReused} reused, ${t.listsFailed} failed`);
   console.log(`  ${''.padEnd(tier.length)}  ${t.vouchers} vouchers, ${t.withDetails} with details (${t.detailsReused} reused, ${t.detailsFailed} failed), ${t.lines} lines`);

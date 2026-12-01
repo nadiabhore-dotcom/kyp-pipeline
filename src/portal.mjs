@@ -7,8 +7,27 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let inFlight = 0;
 const waiting = [];
 let limit = 16;
-export const setConcurrency = (n) => { limit = n; };
-export const stats = { requests: 0, retries: 0 };
+let ceiling = 16;
+export const setConcurrency = (n) => { limit = n; ceiling = n; };
+export const stats = { requests: 0, retries: 0, slowdowns: 0 };
+
+// Easing off when the portal struggles: every 30 seconds, if more than 5% of
+// that window's requests needed a retry, the number of requests in flight is
+// halved (never below 4); after a clean window it creeps back up by 2, never
+// past what --concurrency set. So a busy portal sees less of us, at once.
+const FLOOR = 4;
+const windowCount = { requests: 0, retries: 0 };
+export function adjust(w = windowCount) {
+  const before = limit;
+  if (w.requests >= 20 && w.retries / w.requests > 0.05) limit = Math.max(FLOOR, Math.min(limit, Math.floor(limit / 2)));
+  else if (w.retries === 0 && w.requests > 0) limit = Math.min(ceiling, limit + 2);
+  w.requests = 0; w.retries = 0;
+  if (limit < before) { stats.slowdowns++; console.log(`  portal struggling: easing off to ${limit} requests at a time`); }
+  for (let i = inFlight; i < limit && waiting.length; i++) waiting.shift()?.();
+  return limit;
+}
+export const currentLimit = () => limit;
+setInterval(() => adjust(), 30000).unref();
 
 async function slot(fn) {
   while (inFlight >= limit) await new Promise((r) => waiting.push(r));
@@ -26,6 +45,7 @@ export function getJson(path, referer, timeoutMs = 90000) {
     for (let attempt = 0; attempt < 4; attempt++) {
       try {
         stats.requests++;
+        windowCount.requests++;
         // A hard deadline as well as the abort signal: a connection that stalled
         // mid-reply once outlived its signal by over ten minutes
         const ctrl = new AbortController();
@@ -46,6 +66,7 @@ export function getJson(path, referer, timeoutMs = 90000) {
       } catch (err) {
         last = err;
         stats.retries++;
+        windowCount.retries++;
         await sleep(1500 * (attempt + 1));
       }
     }
