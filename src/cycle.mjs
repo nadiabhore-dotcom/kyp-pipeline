@@ -114,6 +114,10 @@ function step(script, extra, timeoutMs) {
   });
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// One small request to the portal's own home page, the cheapest sign it can be reached
+async function portalUp() {
+  try { const res = await fetch('https://egramswaraj.gov.in/', { method: 'HEAD', signal: AbortSignal.timeout(30000) }); return res.status < 500; } catch { return false; }
+}
 
 async function finish(outcome, exitCode) {
   clearInterval(heartbeat);
@@ -190,6 +194,16 @@ async function runDistrict(code, label) {
       await report();
       await sleep(5 * 60e3);
     }
+  }
+  // No internet (the Mac asleep, a dropped line): wait for the portal to answer
+  // again, checking every 2 minutes for up to 12 hours, instead of failing
+  // district after district while the line is down
+  for (let wait = 0; !(await portalUp()); wait++) {
+    if (wait === 0) console.log(`  the portal cannot be reached; waiting for the connection (checking every 2 minutes)`);
+    if (wait >= 360) { await settle(); await finish('stopped: no connection for 12 hours', 1); }
+    status.current = { code, step: 'waiting for the network', since: new Date().toISOString() };
+    await report();
+    await sleep(2 * 60e3);
   }
   console.log(`\n${label} district ${code}`);
   status.current = { code, step: 'fetch', since: new Date().toISOString() };
