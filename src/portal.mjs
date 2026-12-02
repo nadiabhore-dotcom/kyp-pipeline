@@ -15,12 +15,22 @@ export const stats = { requests: 0, retries: 0, slowdowns: 0 };
 // that window's requests needed a retry, the number of requests in flight is
 // halved (never below 4); after a clean window it creeps back up by 2, never
 // past what --concurrency set. So a busy portal sees less of us, at once.
+// At night in India (22:00 to 06:00 IST), when few people use the portal, the
+// ceiling is KYP_NIGHT_FACTOR times --concurrency (default 2; 1 turns it off).
+// The same easing off applies, and at 06:00 the limit drops back at once.
 const FLOOR = 4;
+const NIGHT_FACTOR = Math.max(1, Number(process.env.KYP_NIGHT_FACTOR ?? 2) || 1);
+export const isNightInIndia = (now = new Date()) => {
+  const m = (now.getUTCHours() * 60 + now.getUTCMinutes() + 330) % 1440; // IST is UTC+5:30
+  return m >= 22 * 60 || m < 6 * 60;
+};
+export const ceilingAt = (now = new Date()) => (isNightInIndia(now) ? ceiling * NIGHT_FACTOR : ceiling);
 const windowCount = { requests: 0, retries: 0 };
-export function adjust(w = windowCount) {
-  const before = limit;
+export function adjust(w = windowCount, now = new Date()) {
+  const before = limit, top = ceilingAt(now);
   if (w.requests >= 20 && w.retries / w.requests > 0.05) limit = Math.max(FLOOR, Math.min(limit, Math.floor(limit / 2)));
-  else if (w.retries === 0 && w.requests > 0) limit = Math.min(ceiling, limit + 2);
+  else if (w.retries === 0 && w.requests > 0) limit = Math.min(top, limit + 2);
+  limit = Math.min(limit, top);
   w.requests = 0; w.retries = 0;
   if (limit < before) { stats.slowdowns++; console.log(`  portal struggling: easing off to ${limit} requests at a time`); }
   for (let i = inFlight; i < limit && waiting.length; i++) waiting.shift()?.();
