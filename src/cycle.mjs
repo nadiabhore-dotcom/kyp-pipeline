@@ -51,7 +51,19 @@ const ist = new Date(Date.now() + 330 * 60 * 1000);
 const currentFy = ist.getUTCMonth() >= 3 ? ist.getUTCFullYear() : ist.getUTCFullYear() - 1;
 const spec = opt('districts');
 if (!spec) { console.error('--districts <codes> or --districts all is required'); process.exit(2); }
-const codes = spec === 'all' ? (await listDistricts(STATE, currentFy)).map((d) => d.code) : spec.split(',');
+// eGramSwaraj sometimes answers the district list with nothing (Chhattisgarh and
+// Jharkhand on 4 December 2026, so a whole pass "finished" with 0 districts).
+// An empty list is never trusted: ask again, then for the two years before, and
+// stop with an error if every answer is empty.
+async function allDistricts() {
+  for (const fy of [currentFy, currentFy, currentFy - 1, currentFy - 2]) {
+    const list = await listDistricts(STATE, fy).catch(() => []);
+    if (list.length) return list.map((d) => d.code);
+  }
+  console.error(`state ${STATE}: eGramSwaraj listed no districts for ${currentFy - 2} to ${currentFy}; stopping rather than finishing an empty pass`);
+  process.exit(2);
+}
+const codes = spec === 'all' ? await allDistricts() : spec.split(',');
 mkdirSync(OUT, { recursive: true });
 
 // ── Status file ─────────────────────────────────────────────────────────────
